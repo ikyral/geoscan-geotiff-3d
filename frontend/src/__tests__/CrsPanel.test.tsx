@@ -117,3 +117,14 @@ describe("ApiClient.updateLayerDatum in demo mode", () => {
     );
   });
 });
+
+describe("CrsPanel across layers", () => {
+  it("drops values typed for one layer when another layer with the same shift is selected", () => {
+    const first = customLayer();
+    const second = { ...customLayer(), id: "other-layer" };
+    const { rerender } = render(<CrsPanel detail={first} onApply={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Сдвиг по X, м"), { target: { value: "99" } });
+    rerender(<CrsPanel detail={second} onApply={vi.fn()} />);
+    expect(screen.getByLabelText("Сдвиг по X, м")).toHaveValue("23.57");
+  });
+});

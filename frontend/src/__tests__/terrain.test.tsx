@@ -107,3 +107,26 @@ describe("TerrainControls", () => {
     expect(onChange).toHaveBeenLastCalledWith({ active: true, exaggeration: 6 });
   });
 });
+
+describe("terrain tile URL", () => {
+  it("carries the manual datum so cached heights of the old position are not reused", async () => {
+    const { terrainTileUrl } = await import("../utils/tileUrl");
+    const plain = { ...DEM, id: "a b", datum_shift: null };
+    expect(terrainTileUrl(plain, 9, 3, 4, "http://x/")).toBe(
+      "http://x/tiles/a%20b/terrain/9/3/4.f32",
+    );
+    const manual = {
+      ...plain,
+      datum_shift: {
+        source: "user" as const,
+        towgs84: [1, 2, 3, 0, 0, 0, 0],
+        label: "",
+        shift_meters: null,
+        warning: null,
+      },
+    };
+    expect(terrainTileUrl(manual, 9, 3, 4)).toBe(
+      "/tiles/a%20b/terrain/9/3/4.f32?datum=1%2C2%2C3%2C0%2C0%2C0%2C0",
+    );
+  });
+});

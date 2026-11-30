@@ -157,7 +157,7 @@
             "content": { "application/octet-stream": {} }
           },
           "400": { "description": "Layer is not a DEM" },
-          "404": { "description": "Layer not found" }
+          "404": { "description": "Layer not found, or x/y outside the zoom level" }
         }
       }
     },

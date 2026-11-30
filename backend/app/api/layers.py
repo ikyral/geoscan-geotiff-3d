@@ -256,28 +256,24 @@ async def update_layer_datum(
             detail="Raster file is temporarily unavailable.",
         ) from exc
 
-    # Only georeferencing changes: processing state, COG copy and statistics stay as they are.
-    updated = record.detail.model_copy(
-        update={
-            "bounds_wgs84": fresh.bounds_wgs84,
-            "crs_wkt": fresh.crs_wkt,
-            "datum_shift": fresh.datum_shift,
-            "min_zoom": fresh.min_zoom,
-            "max_zoom": fresh.max_zoom,
-        }
-    )
-
-    def _store() -> None:
-        repo.upsert(
-            detail=updated,
-            source_path=record.source_path,
-            cog_path=record.cog_path,
-            mtime_ns=record.mtime_ns,
+    # Only georeferencing changes. The row is re-read under the write lock, so a COG that
+    # finished during the recompute above keeps its status, path and size.
+    def _store() -> LayerDetail | None:
+        updated = repo.update_georef(
+            layer_id=layer_id,
+            bounds_wgs84=fresh.bounds_wgs84,
+            crs_wkt=fresh.crs_wkt,
+            datum_shift=fresh.datum_shift,
+            min_zoom=fresh.min_zoom,
+            max_zoom=fresh.max_zoom,
         )
         tiler.invalidate_layer(layer_id)
+        return updated
 
-    await asyncio.to_thread(_store)
-    return updated
+    stored = await asyncio.to_thread(_store)
+    if stored is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layer not found.")
+    return stored
 
 
 @router.get(

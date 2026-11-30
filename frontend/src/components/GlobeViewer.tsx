@@ -34,7 +34,7 @@ import { boundsContain } from "../utils/geo";
 import { observeTileResources, perfStore } from "../utils/perf";
 import { HEIGHTMAP_SIZE, makeHeightCallback, mockHeights, terrainBase } from "../utils/terrain";
 import { renderMockTile } from "../utils/mockTiles";
-import { buildTileUrlTemplate } from "../utils/tileUrl";
+import { buildTileUrlTemplate, terrainTileUrl, withDatumVersion } from "../utils/tileUrl";
 import styles from "./GlobeViewer.module.css";
 import ui from "./ui.module.css";
 
@@ -134,17 +134,6 @@ interface HudState {
   loading: boolean;
   result: PointQueryResponse | null;
   error: string | null;
-}
-
-/**
- * Manual TOWGS84 changes the pixels behind the same tile URL: tag the URL with the parameters
- * so neither the browser cache nor Cesium serves tiles placed with the old datum.
- */
-function withDatumVersion(url: string, layer: LayerDetail): string {
-  const shift = layer.datum_shift;
-  if (shift?.source !== "user" || !shift.towgs84) return url;
-  const sep = url.includes("?") ? "&" : "?";
-  return `${url}${sep}datum=${encodeURIComponent(shift.towgs84.join(","))}`;
 }
 
 function containsPoint(layer: LayerDetail, lon: number, lat: number): boolean {
@@ -586,9 +575,7 @@ export function GlobeViewer({
         fetchHeights: mock
           ? async (level, x, y) => mockHeights(tileRect(x, y, level), layer)
           : async (level, x, y) => {
-              const url = `${apiBaseUrl.replace(/\/+$/, "")}/tiles/${encodeURIComponent(
-                layer.id,
-              )}/terrain/${level}/${x}/${y}.f32`;
+              const url = terrainTileUrl(layer, level, x, y, apiBaseUrl);
               const response = await fetch(url);
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
               return new Float32Array(await response.arrayBuffer());

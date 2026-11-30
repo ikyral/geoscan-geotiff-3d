@@ -229,3 +229,42 @@ async def test_datum_endpoint_rejects_standard_crs_and_bad_params(
 
     missing = await api_client.put("/api/layers/nope/datum", json={"towgs84": None})
     assert missing.status_code == 404
+
+
+def test_georef_update_keeps_processing_state_written_meanwhile(tmp_path: Path) -> None:
+    """A COG finished during the datum recompute must not be overwritten by a stale snapshot."""
+    from app.db import LayerRepository
+
+    path = _write_custom_dem(tmp_path / "msk.tif", MSK_WKT)
+    detail = _inspect(path).model_copy(update={"status": "converting", "progress": 5})
+    repo = LayerRepository(tmp_path / "registry.db")
+    repo.upsert(detail=detail, source_path=path, mtime_ns=1)
+
+    # The pipeline finishes while the API recomputes georeferencing from the old snapshot.
+    cog = tmp_path / "msk.cog.tif"
+    repo.update_status(
+        layer_id=detail.id, status="ready", progress=100, cog_path=cog, cog_size_bytes=42
+    )
+    fresh = _inspect(path, towgs84=[0.0] * 7)
+    updated = repo.update_georef(
+        layer_id=detail.id,
+        bounds_wgs84=fresh.bounds_wgs84,
+        crs_wkt=fresh.crs_wkt,
+        datum_shift=fresh.datum_shift,
+        min_zoom=fresh.min_zoom,
+        max_zoom=fresh.max_zoom,
+    )
+
+    assert updated is not None
+    record = repo.get_record(detail.id)
+    assert record is not None
+    assert record.detail.status == "ready"
+    assert record.detail.cog_size_bytes == 42
+    assert record.cog_path == cog
+    assert record.detail.datum_shift is not None
+    assert record.detail.datum_shift.source == "user"
+    # Survives a restart: the change is in SQLite, not only in the cache.
+    reloaded = LayerRepository(tmp_path / "registry.db").get_record(detail.id)
+    assert reloaded is not None and reloaded.detail.datum_shift is not None
+    assert reloaded.detail.datum_shift.source == "user"
+    assert reloaded.detail.status == "ready"

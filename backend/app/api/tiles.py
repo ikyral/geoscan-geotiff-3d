@@ -137,6 +137,9 @@ async def get_layer_terrain_tile(
     request: Request,
 ) -> Response:
     """Serve heightmap tiles for a Cesium CustomHeightmapTerrainProvider (WebMercator grid)."""
+    if x >= 1 << z or y >= 1 << z:
+        # Not a tile of this zoom level: refuse instead of caching junk keys.
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tile out of range.")
     repo: LayerRepository = request.app.state.repo
     tiler: TileService = request.app.state.tiler
     record = repo.get_record(layer_id)

@@ -72,7 +72,7 @@ export function CrsPanel({ detail, onApply }: CrsPanelProps) {
       {custom && (
         // A new key per server answer resets the inputs to the values now in effect.
         <TowgsForm
-          key={(shift?.towgs84 ?? []).join(",") + (shift?.source ?? "")}
+          key={`${detail.id}|${(shift?.towgs84 ?? []).join(",")}|${shift?.source ?? ""}`}
           initial={shift?.towgs84 ?? null}
           canReset={shift?.source === "user"}
           onApply={onApply}

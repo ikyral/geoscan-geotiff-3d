@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from app.schemas import LayerDetail, LayerStatus, LayerSummary
+from app.schemas import DatumShift, LayerDetail, LayerStatus, LayerSummary
 
 
 @dataclass(frozen=True)
@@ -267,6 +267,53 @@ class LayerRepository:
                 self._summaries[layer_id] = new_summary
                 self._created_at_keys.setdefault(layer_id, created_at_str)
                 return True
+
+    def update_georef(
+        self,
+        layer_id: str,
+        bounds_wgs84: list[float] | None,
+        crs_wkt: str | None,
+        datum_shift: DatumShift | None,
+        min_zoom: int,
+        max_zoom: int,
+    ) -> LayerDetail | None:
+        """Atomically replace only the georeferencing of a layer (datum edit).
+
+        Reads the current row under the write lock, so processing state written meanwhile by
+        the COG pipeline (status, COG path and size) is kept. Returns the new detail.
+        """
+        with self._write_lock:
+            with self._connect(immediate=True) as conn:
+                row = conn.execute("SELECT * FROM layers WHERE id = ?;", (layer_id,)).fetchone()
+                if row is None:
+                    return None
+                detail = LayerDetail.model_validate_json(row["detail_json"]).model_copy(
+                    update={
+                        "bounds_wgs84": bounds_wgs84,
+                        "crs_wkt": crs_wkt,
+                        "datum_shift": datum_shift,
+                        "min_zoom": min_zoom,
+                        "max_zoom": max_zoom,
+                    }
+                )
+                conn.execute(
+                    "UPDATE layers SET detail_json = ? WHERE id = ?;",
+                    (detail.model_dump_json(), layer_id),
+                )
+                cog_raw = row["cog_path"]
+                record = StoredLayerRecord(
+                    detail=detail,
+                    source_path=Path(row["source_path"]),
+                    cog_path=Path(cog_raw) if cog_raw else None,
+                    file_size_bytes=int(row["file_size_bytes"]),
+                    mtime_ns=int(row["mtime_ns"]),
+                )
+                created_at_str = str(row["created_at"])
+            with self._cache_lock:
+                self._records[layer_id] = record
+                self._summaries[layer_id] = LayerSummary.model_validate(detail.model_dump())
+                self._created_at_keys.setdefault(layer_id, created_at_str)
+            return detail
 
     def delete(self, layer_id: str) -> bool:
         """Delete layer by ID; returns True if a row was removed."""

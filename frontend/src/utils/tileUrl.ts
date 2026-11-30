@@ -1,4 +1,4 @@
-import type { RenderParams } from "../types/api";
+import type { LayerDetail, RenderParams } from "../types/api";
 
 /**
  * Build a CesiumJS-compatible XYZ tile URL template without escaping `{z}`, `{x}`, `{y}`.
@@ -44,4 +44,30 @@ export function buildTileUrlTemplate(
 
   const qs = query.toString();
   return qs ? `${path}?${qs}` : path;
+}
+
+/**
+ * Manual TOWGS84 changes the pixels behind the same tile URL: tag the URL with the parameters
+ * so neither the browser cache nor Cesium serves tiles placed with the old datum.
+ */
+export function withDatumVersion(url: string, layer: Pick<LayerDetail, "datum_shift">): string {
+  const shift = layer.datum_shift;
+  if (shift?.source !== "user" || !shift.towgs84) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}datum=${encodeURIComponent(shift.towgs84.join(","))}`;
+}
+
+/** Heightmap tile of a DEM layer, versioned by its manual datum like the imagery. */
+export function terrainTileUrl(
+  layer: Pick<LayerDetail, "id" | "datum_shift">,
+  z: number,
+  x: number,
+  y: number,
+  baseUrl = "",
+): string {
+  const base = baseUrl.replace(/\/+$/, "");
+  return withDatumVersion(
+    `${base}/tiles/${encodeURIComponent(layer.id)}/terrain/${z}/${x}/${y}.f32`,
+    layer,
+  );
 }

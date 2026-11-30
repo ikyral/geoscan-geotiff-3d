@@ -81,3 +81,12 @@ async def test_all_nodata_dem_gives_an_all_nan_heightmap(
     resp = await api_client.get(f"/tiles/{layer_id}/terrain/{tile.z}/{tile.x}/{tile.y}.f32")
     assert resp.status_code == 200
     assert np.isnan(_decode(resp.content)).all()
+
+
+async def test_heightmap_rejects_tiles_outside_the_zoom_level(
+    api_client: AsyncClient, tmp_path: Path, synthetic_float32_dem: Path
+) -> None:
+    (tmp_path / "input" / "dem.tif").write_bytes(synthetic_float32_dem.read_bytes())
+    layer_id = (await _layer_ids(api_client))["dem.tif"]
+    assert (await api_client.get(f"/tiles/{layer_id}/terrain/3/8/0.f32")).status_code == 404
+    assert (await api_client.get(f"/tiles/{layer_id}/terrain/3/0/9999.f32")).status_code == 404
