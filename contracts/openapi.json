@@ -140,6 +140,27 @@
         }
       }
     },
+    "/tiles/{layer_id}/terrain/{z}/{x}/{y}.f32": {
+      "get": {
+        "operationId": "getLayerTerrainTile",
+        "summary": "Heightmap tile of a DEM layer for a Cesium CustomHeightmapTerrainProvider (WebMercator tiling)",
+        "description": "65x65 little-endian float32 heights in metres, row 0 = north edge, column 0 = west edge, vertices on the tile corners; NaN where the DEM has no data or does not reach.",
+        "parameters": [
+          { "name": "layer_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "z", "in": "path", "required": true, "schema": { "type": "integer", "minimum": 0, "maximum": 30 } },
+          { "name": "x", "in": "path", "required": true, "schema": { "type": "integer", "minimum": 0 } },
+          { "name": "y", "in": "path", "required": true, "schema": { "type": "integer", "minimum": 0 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "16900 bytes of float32 heights",
+            "content": { "application/octet-stream": {} }
+          },
+          "400": { "description": "Layer is not a DEM" },
+          "404": { "description": "Layer not found" }
+        }
+      }
+    },
     "/api/layers/{layer_id}/datum": {
       "put": {
         "operationId": "updateLayerDatum",

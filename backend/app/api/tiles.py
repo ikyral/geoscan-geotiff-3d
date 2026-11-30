@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, status
 from rasterio.errors import RasterioIOError
 
 from app.db import LayerRepository
@@ -113,5 +113,49 @@ async def get_layer_tile(
     return Response(
         content=png_bytes,
         media_type="image/png",
+        headers={"Cache-Control": cache_control},
+    )
+
+
+@router.get(
+    "/{layer_id}/terrain/{z}/{x}/{y}.f32",
+    operation_id="getLayerTerrainTile",
+    responses={
+        200: {
+            "description": "65x65 little-endian float32 heights in metres, NaN where no data",
+            "content": {"application/octet-stream": {}},
+        },
+        400: {"description": "Layer is not a DEM"},
+        404: {"description": "Layer not found"},
+    },
+)
+async def get_layer_terrain_tile(
+    layer_id: str,
+    z: Annotated[int, Path(ge=0, le=30)],
+    x: Annotated[int, Path(ge=0)],
+    y: Annotated[int, Path(ge=0)],
+    request: Request,
+) -> Response:
+    """Serve heightmap tiles for a Cesium CustomHeightmapTerrainProvider (WebMercator grid)."""
+    repo: LayerRepository = request.app.state.repo
+    tiler: TileService = request.app.state.tiler
+    record = repo.get_record(layer_id)
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layer not found.")
+    try:
+        payload = await asyncio.to_thread(tiler.render_heightmap, record, z, x, y)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except RasterioIOError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Raster file is temporarily unavailable.",
+        ) from exc
+    cache_control = "public, max-age=300" if record.detail.status == "ready" else "no-store"
+    return Response(
+        content=payload,
+        media_type="application/octet-stream",
         headers={"Cache-Control": cache_control},
     )

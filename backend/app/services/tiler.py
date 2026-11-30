@@ -41,6 +41,8 @@ from app.services.classifier import CVD_SAFE_PALETTE
 from app.services.datum import reprojection_override_wkt
 
 TILE_SIZE = 256
+# Cesium's default heightmap: 65 x 65 vertices per terrain tile.
+HEIGHTMAP_SIZE = 65
 HILLSHADE_BUFFER = 2
 MAX_EXPRESSION_LENGTH = 128
 _WEB_MERCATOR_CRS = CRS.from_epsg(3857)
@@ -1605,25 +1607,51 @@ class TileService:
         is_buffered_single: bool,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Read tile band arrays and validity mask using overview-aware thread-local datasets."""
+        xy = self._tms.xy_bounds(morecantile.Tile(x=x, y=y, z=z))
+        out_dim = TILE_SIZE + 2 * tile_buffer
+        if tile_buffer > 0:
+            step_x = (xy.right - xy.left) / float(TILE_SIZE)
+            step_y = (xy.top - xy.bottom) / float(TILE_SIZE)
+            bounds = (
+                xy.left - tile_buffer * step_x,
+                xy.bottom - tile_buffer * step_y,
+                xy.right + tile_buffer * step_x,
+                xy.top + tile_buffer * step_y,
+            )
+        else:
+            bounds = (xy.left, xy.bottom, xy.right, xy.top)
+        return self._read_bounds_raw(
+            detail=detail,
+            active_path=active_path,
+            bounds=bounds,
+            out_dim=out_dim,
+            base_bands=base_bands,
+            eff_resampling=eff_resampling,
+            eff_nodata=eff_nodata,
+            is_buffered_single=is_buffered_single,
+        )
+
+    def _read_bounds_raw(
+        self,
+        *,
+        detail: LayerDetail,
+        active_path: Path,
+        bounds: tuple[float, float, float, float],
+        out_dim: int,
+        base_bands: list[int],
+        eff_resampling: ResamplingMethod,
+        eff_nodata: float | None,
+        is_buffered_single: bool,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Read bands + validity for an EPSG:3857 box resampled to out_dim x out_dim pixels."""
+        bx0, by0, bx1, by1 = bounds
         with self._dataset_lease():
             generation, epoch = self._current_generation_and_epoch(detail.id)
             meta = self._load_dataset_meta(
                 detail.id, active_path, generation, epoch, _crs_override(detail)
             )
 
-            xy = self._tms.xy_bounds(morecantile.Tile(x=x, y=y, z=z))
-            out_dim = TILE_SIZE + 2 * tile_buffer
-            if tile_buffer > 0:
-                step_x = (xy.right - xy.left) / float(TILE_SIZE)
-                step_y = (xy.top - xy.bottom) / float(TILE_SIZE)
-                bx0 = xy.left - tile_buffer * step_x
-                by0 = xy.bottom - tile_buffer * step_y
-                bx1 = xy.right + tile_buffer * step_x
-                by1 = xy.top + tile_buffer * step_y
-            else:
-                bx0, by0, bx1, by1 = xy.left, xy.bottom, xy.right, xy.top
-
-            tile_res = (xy.right - xy.left) / float(TILE_SIZE)
+            tile_res = (bx1 - bx0) / float(out_dim)
             ovr_idx = _select_overview_level(meta.overviews, tile_res / meta.native_res_3857)
             ds = self._get_dataset(detail.id, active_path, ovr_idx, generation, epoch)
 
@@ -1944,6 +1972,52 @@ class TileService:
                     if self._inflight_tiles.get(prep.cache_key) is event:
                         self._inflight_tiles.pop(prep.cache_key, None)
                 event.set()
+
+    def render_heightmap(
+        self, record: StoredLayerRecord, z: int, x: int, y: int, size: int = HEIGHTMAP_SIZE
+    ) -> bytes:
+        """Heights of a DEM at the size x size vertex grid of an XYZ tile (float32 LE, NaN = none).
+
+        Vertex (i, j) sits exactly on the tile grid: row 0 is the north edge, column 0 the west
+        edge, the last ones the opposite edges, so neighbouring tiles share their border heights.
+        """
+        detail = record.detail
+        if detail.raster_kind != "dem_elevation":
+            raise ValueError("Terrain is available only for elevation (DEM) layers.")
+        generation, _ = self._current_generation_and_epoch(detail.id)
+        cache_key = (detail.id, "terrain", z, x, y, size, generation)
+        if self._cache_enabled:
+            with self._lock:
+                cached = self._cache.get(cache_key)
+            if cached is not None:
+                return cached
+
+        empty = np.full((size, size), np.nan, dtype="<f4")
+        heights = empty
+        tile = morecantile.Tile(x=x, y=y, z=z)
+        geo = self._tms.bounds(tile)
+        if detail.bounds_wgs84 is None or _bounds_intersect(
+            detail.bounds_wgs84, (geo.left, geo.bottom, geo.right, geo.top)
+        ):
+            xy = self._tms.xy_bounds(tile)
+            half_x = (xy.right - xy.left) / float(size - 1) / 2.0
+            half_y = (xy.top - xy.bottom) / float(size - 1) / 2.0
+            data, valid = self._read_bounds_raw(
+                detail=detail,
+                active_path=_active_path(record),
+                bounds=(xy.left - half_x, xy.bottom - half_y, xy.right + half_x, xy.top + half_y),
+                out_dim=size,
+                base_bands=[detail.data_bands[0]],
+                eff_resampling="bilinear",
+                eff_nodata=detail.default_render_params.nodata,
+                is_buffered_single=False,
+            )
+            heights = np.where(valid, data[0], np.nan).astype("<f4")
+        payload = heights.tobytes()
+        if self._cache_enabled:
+            with self._lock:
+                self._cache[cache_key] = payload
+        return payload
 
     def get_cached_preview(self, record: StoredLayerRecord, max_size: int = 256) -> bytes | None:
         """Fast O(1) preview PNG cache lookup without touching the filesystem."""
