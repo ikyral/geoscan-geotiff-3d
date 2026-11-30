@@ -67,7 +67,7 @@ export function makeHeightCallback({
 
 /** Demo mode has no tiler: smooth hills between the layer's 2nd and 98th percentiles. */
 export function mockHeights([west, south, east, north]: Bounds, layer: LayerDetail): Float32Array {
-  const out = new Float32Array(HEIGHTMAP_SIZE * HEIGHTMAP_SIZE).fill(Number.NaN);
+  const out = flatTile().fill(Number.NaN);
   const bounds = layer.bounds_wgs84;
   const stat = layer.bands_stats[0];
   if (!bounds || !stat) return out;

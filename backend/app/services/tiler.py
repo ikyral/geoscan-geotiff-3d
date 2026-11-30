@@ -1992,8 +1992,7 @@ class TileService:
             if cached is not None:
                 return cached
 
-        empty = np.full((size, size), np.nan, dtype="<f4")
-        heights = empty
+        heights = np.full((size, size), np.nan, dtype="<f4")
         tile = morecantile.Tile(x=x, y=y, z=z)
         geo = self._tms.bounds(tile)
         if detail.bounds_wgs84 is None or _bounds_intersect(

@@ -21,14 +21,15 @@ function share(row: BenchmarkRow): string {
   return formatPercent(percent, percent < 1 ? 2 : 1);
 }
 
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
 /** Results of «Бенчмарк всех слоёв»: one row per file, exportable for the report. */
 export function BenchmarkTable({ rows, running, total, onDownload, onClose }: BenchmarkTableProps) {
   const done = rows.filter((row) => row.ok);
-  const median = (values: number[]) => {
-    if (values.length === 0) return null;
-    const sorted = [...values].sort((a, b) => a - b);
-    return sorted[Math.floor(sorted.length / 2)];
-  };
   const firstMedian = median(done.flatMap((r) => (r.firstTileMs === null ? [] : [r.firstTileMs])));
   const bytes = done.reduce((sum, r) => sum + r.bytes, 0);
   const fileBytes = done.reduce((sum, r) => sum + r.fileBytes, 0);

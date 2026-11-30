@@ -104,6 +104,7 @@ export function PerfOverlay({
             ok: false,
             error: describeError(err, "Не удалось получить сведения о слое"),
           });
+          setBench({ rows: [...rows], running: true, total: targets.length });
           continue;
         }
       }

@@ -7,7 +7,7 @@
 
 const TILE_RE = /\/tiles\/([^/?#]+)\/(terrain\/)?(\d+)\/\d+\/\d+\.(png|f32)(?:[?#]|$)/;
 const FPS_WINDOW_MS = 1000;
-/** Frame timestamps older than this are dropped; FPS only looks one second back. */
+/** At most this many frame timestamps are kept; FPS only looks one second back. */
 const FRAME_HISTORY = 240;
 
 export interface TileUrlInfo {

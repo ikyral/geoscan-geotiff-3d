@@ -13,20 +13,21 @@ const SCALE: Array<{ tier: ComplexityTier; kinds: RasterKind[] }> = [
   { tier: "complex", kinds: ["multispectral", "categorical"] },
 ];
 
+function crsText(detail: LayerDetail): string {
+  if (detail.processing_flags.is_custom_crs) return `${detail.crs_name}, Custom CRS`;
+  if (detail.crs_epsg !== null) return `EPSG:${detail.crs_epsg}`;
+  return detail.crs_name;
+}
+
 function facts(detail: LayerDetail): Array<[string, string]> {
   const flags = detail.processing_flags;
-  const crs = flags.is_custom_crs
-    ? `${detail.crs_name}, Custom CRS`
-    : detail.crs_epsg !== null
-      ? `EPSG:${detail.crs_epsg}`
-      : detail.crs_name;
   return [
     ["Тип пикселя", detail.dtype],
     ["Каналы данных", `${detail.data_bands.length} из ${detail.band_count}`],
     ["Прозрачность", detail.alpha_band ? `канал ${detail.alpha_band}` : "нет"],
     ["Пустое значение", detail.nodata === null ? "не задано" : String(detail.nodata)],
     ["Палитра в файле", flags.has_colormap ? "есть" : "нет"],
-    ["Система координат", crs],
+    ["Система координат", crsText(detail)],
     ["Размер", `${formatNumber(detail.width)} × ${formatNumber(detail.height)} пикс.`],
     [
       "Пирамида и тайлы",
