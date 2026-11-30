@@ -1,0 +1,99 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { MOCK_LAYERS } from "../api/mockData";
+import { LayerCatalog } from "../components/LayerCatalog";
+import type { LayerSummary } from "../types/api";
+
+const layers: LayerSummary[] = MOCK_LAYERS.map((layer) => ({ ...layer }));
+
+function renderCatalog(overrides: Partial<Parameters<typeof LayerCatalog>[0]> = {}) {
+  const handlers = {
+    onSelect: vi.fn(),
+    onToggleVisible: vi.fn(),
+    onOpacityChange: vi.fn(),
+    onMove: vi.fn(),
+    onFlyTo: vi.fn(),
+    onDelete: vi.fn(),
+    onRescan: vi.fn(),
+  };
+  render(
+    <LayerCatalog
+      layers={layers}
+      viewState={{ [layers[0].id]: { visible: true, opacity: 0.5 } }}
+      selectedId={layers[0].id}
+      {...handlers}
+      {...overrides}
+    />,
+  );
+  return handlers;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("LayerCatalog", () => {
+  it("filters by complexity tier and search text", () => {
+    renderCatalog();
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
+
+    fireEvent.click(screen.getByRole("button", { name: "Средний" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Поиск слоёв" }), {
+      target: { value: "thermal" },
+    });
+    const items = screen.getAllByRole("listitem");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent("Thermal_Gray.tif");
+  });
+
+  it("wires visibility, opacity, ordering and fly-to controls", () => {
+    const handlers = renderCatalog();
+    const top = screen.getByTestId(`layer-card-${layers[0].id}`);
+
+    expect(within(top).getByRole("button", { name: /Поднять/ })).toBeDisabled();
+    fireEvent.click(within(top).getByRole("button", { name: /Опустить/ }));
+    expect(handlers.onMove).toHaveBeenCalledWith(layers[0].id, "down");
+
+    fireEvent.click(within(top).getByRole("checkbox"));
+    expect(handlers.onToggleVisible).toHaveBeenCalledWith(layers[0].id, false);
+
+    fireEvent.change(within(top).getByRole("slider"), { target: { value: "0.25" } });
+    expect(handlers.onOpacityChange).toHaveBeenCalledWith(layers[0].id, 0.25);
+    expect(within(top).getByText("50%")).toBeInTheDocument();
+
+    fireEvent.click(within(top).getByRole("button", { name: "Перелёт" }));
+    expect(handlers.onFlyTo).toHaveBeenCalledWith(layers[0].id);
+  });
+
+  it("offers deletion only for uploaded layers and asks for confirmation", () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const handlers = renderCatalog();
+
+    const deleteButtons = screen.getAllByRole("button", { name: /Удалить слой/ });
+    expect(deleteButtons).toHaveLength(1);
+    fireEvent.click(deleteButtons[0]);
+    expect(handlers.onDelete).toHaveBeenCalledWith("mock-landcover-classes");
+  });
+
+  it("shows COG preparation progress for pending layers and triggers rescan", () => {
+    const pending: LayerSummary = {
+      ...layers[0],
+      id: "pending-1",
+      name: "new_upload.tif",
+      status: "converting",
+      progress: 45,
+      status_message: "Конвертация в COG",
+    };
+    const handlers = renderCatalog({ layers: [pending, ...layers] });
+
+    const card = screen.getByTestId("layer-card-pending-1");
+    expect(within(card).getByText("45%")).toBeInTheDocument();
+    expect(within(card).getByRole("checkbox")).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Обновить папку" }));
+    expect(handlers.onRescan).toHaveBeenCalledTimes(1);
+  });
+});
