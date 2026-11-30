@@ -362,3 +362,42 @@ def test_openapi_upload_schema_matches_frozen_contract() -> None:
         "multipart/form-data"
     ]["schema"]
     assert actual_schema == expected_schema
+
+
+async def test_upload_streaming_rejects_oversized_multipart_headers(
+    api_client: AsyncClient,
+) -> None:
+    """Reject oversized single header values (>16 KB) and cumulative part headers (>64 KB)."""
+    boundary = "----GeoScanHeaderLimitBoundary"
+
+    # 1. Single header value > 16 KB
+    huge_val = "x" * 16385
+    body_huge_val = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="files"; filename="a.tif"\r\n'
+        f"X-Custom-Header: {huge_val}\r\n\r\n"
+        "II*\x00\x00\x00\x00\x00\r\n"
+        f"--{boundary}--\r\n"
+    ).encode()
+    resp_val = await api_client.post(
+        "/api/layers/upload",
+        content=body_huge_val,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    assert resp_val.status_code == 400
+
+    # 2. Cumulative part headers > 64 KB across multiple headers
+    many_headers = "".join(f"X-Pad-{i}: {'y' * 8192}\r\n" for i in range(9))
+    body_huge_part = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="files"; filename="b.tif"\r\n'
+        f"{many_headers}\r\n"
+        "II*\x00\x00\x00\x00\x00\r\n"
+        f"--{boundary}--\r\n"
+    ).encode()
+    resp_part = await api_client.post(
+        "/api/layers/upload",
+        content=body_huge_part,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    assert resp_part.status_code == 400

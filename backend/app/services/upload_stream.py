@@ -20,6 +20,9 @@ from app.services.inspector import is_tiff_magic
 
 CHUNK_SIZE_BYTES = 1024 * 1024
 ALLOWED_EXTENSIONS = {".tif", ".tiff"}
+MAX_HEADER_NAME_BYTES = 4096
+MAX_HEADER_VALUE_BYTES = 16384
+MAX_PART_HEADER_BYTES = 65536
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f/\\]+")
 _CONTENT_LENGTH_HEADROOM_BYTES = 4 * 1024 * 1024
 
@@ -216,6 +219,7 @@ async def stream_multipart_geotiffs(
 
     header_name = bytearray()
     header_value = bytearray()
+    part_header_bytes = 0
     content_disposition = b""
     current_file_part: _ActivePart | None = None
     is_non_file_field = False
@@ -226,19 +230,42 @@ async def stream_multipart_geotiffs(
             dirty_parts.append(part)
 
     def on_part_begin() -> None:
-        nonlocal header_name, header_value, content_disposition
+        nonlocal header_name, header_value, part_header_bytes, content_disposition
         nonlocal current_file_part, is_non_file_field, non_file_bytes
         header_name = bytearray()
         header_value = bytearray()
+        part_header_bytes = 0
         content_disposition = b""
         current_file_part = None
         is_non_file_field = False
         non_file_bytes = 0
 
     def on_header_field(data: bytes, start: int, end: int) -> None:
+        nonlocal part_header_bytes
+        chunk_len = end - start
+        if (
+            len(header_name) + chunk_len > MAX_HEADER_NAME_BYTES
+            or part_header_bytes + chunk_len > MAX_PART_HEADER_BYTES
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Multipart header exceeds maximum allowed size.",
+            )
+        part_header_bytes += chunk_len
         header_name.extend(data[start:end])
 
     def on_header_value(data: bytes, start: int, end: int) -> None:
+        nonlocal part_header_bytes
+        chunk_len = end - start
+        if (
+            len(header_value) + chunk_len > MAX_HEADER_VALUE_BYTES
+            or part_header_bytes + chunk_len > MAX_PART_HEADER_BYTES
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Multipart header exceeds maximum allowed size.",
+            )
+        part_header_bytes += chunk_len
         header_value.extend(data[start:end])
 
     def on_header_end() -> None:

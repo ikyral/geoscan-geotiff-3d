@@ -1,4 +1,13 @@
-import { Component, lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { apiClient } from "./api/client";
 import styles from "./App.module.css";
@@ -60,7 +69,20 @@ export function App() {
   const [mockMode, setMockMode] = useState<boolean>(apiClient.isMockMode);
   /** Only matters below 1000 px, where the inspector is a drawer over the globe. */
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const inspectorToggleRef = useRef<HTMLButtonElement | null>(null);
   const [theme, setTheme] = useState<Theme>(initialTheme);
+
+  useEffect(() => {
+    if (!inspectorOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setInspectorOpen(false);
+        inspectorToggleRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [inspectorOpen]);
 
   const toggleTheme = () => {
     const next = theme === "dark" ? "light" : "dark";
@@ -137,6 +159,7 @@ export function App() {
             layers={ws.layers}
             viewState={ws.viewState}
             selectedId={ws.selectedId}
+            terrainLayerId={ws.terrainLayerId}
             rescanning={ws.rescanning}
             loading={!ws.listLoaded}
             offline={ws.offline}
@@ -182,11 +205,18 @@ export function App() {
               apiBaseUrl={apiClient.getBaseUrl()}
               mockMode={mockMode}
               colormaps={colormapStops}
+              terrainLayerId={ws.terrainLayerId}
+              terrainLayer={ws.terrainLayer}
+              terrainCandidates={ws.terrainCandidates}
+              terrainExaggeration={ws.terrainExaggeration}
+              onSelectTerrain={(id) => ws.setTerrainLayer(id)}
+              onTerrainExaggerationChange={ws.setTerrainExaggeration}
             />
           </Suspense>
         </GlobeErrorBoundary>
         <Toasts toasts={ws.toasts} onDismiss={ws.dismissToast} />
         <button
+          ref={inspectorToggleRef}
           type="button"
           className={`${ui.btn} ${styles.inspectorToggle}`}
           aria-expanded={inspectorOpen}
@@ -226,6 +256,10 @@ export function App() {
                 colormaps={colormaps}
                 expressionPresets={ws.presets?.expressions ?? []}
                 onChange={(params) => ws.updateRenderParams(selected.id, params)}
+                isTerrainActive={ws.terrainLayerId === selected.id}
+                terrainExaggeration={ws.terrainExaggeration}
+                onToggleTerrain={(active) => ws.setTerrainLayer(active ? selected.id : null)}
+                onTerrainExaggerationChange={ws.setTerrainExaggeration}
               />
             ) : (
               <p className={styles.placeholder}>

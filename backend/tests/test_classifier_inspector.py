@@ -10,6 +10,8 @@ from rasterio.crs import CRS
 from rasterio.enums import ColorInterp
 from rasterio.transform import from_origin
 
+from app.schemas import BandStats
+from app.services.classifier import classify_raster
 from app.services.inspector import inspect_geotiff_header
 
 KRASOVSKY_MSK_WKT = (
@@ -295,3 +297,69 @@ def test_custom_crs_krasovsky_and_all_nodata_dem(tmp_path: Path) -> None:
     assert detail.gsd_meters == 0.5
     assert detail.bands_stats[0].valid_percent == 0.0
     assert detail.bands_stats[0].histogram_counts == []
+
+
+def test_uint16_dem_classification_and_multispectral_collision_fallback(tmp_path: Path) -> None:
+    """Classify uint16 DEM with explicit elevation metadata and guard 5-band keyword collisions."""
+    u16_dem = tmp_path / "srtm_uint16_dem.tif"
+    elev = np.linspace(100, 1800, 64 * 64, dtype=np.uint16).reshape(64, 64)
+    with rasterio.open(
+        u16_dem,
+        "w",
+        driver="GTiff",
+        width=64,
+        height=64,
+        count=1,
+        dtype="uint16",
+        crs="EPSG:4326",
+        transform=from_origin(30.0, 60.0, 0.001, 0.001),
+    ) as dst:
+        dst.write(elev, 1)
+
+    u16_detail = inspect_geotiff_header(
+        path=u16_dem,
+        layer_id="u16-dem",
+        display_name="srtm_uint16_dem.tif",
+        relative_path="srtm_uint16_dem.tif",
+        source="uploaded",
+        max_pixels=10_000_000,
+    )
+    assert u16_detail.raster_kind == "dem_elevation"
+    assert u16_detail.sub_kind == "elevation"
+    assert u16_detail.default_render_params.hillshade is True
+
+    # 5-band multispectral where keyword matching collides ('Blue' missing -> defaults to b1,
+    # while 'Green' matches b1) must fall back cleanly to positional [1, 2, 3, 4, 5].
+    stats = [
+        BandStats(
+            band_index=i,
+            description=desc,
+            color_interp="undefined",
+            min=100.0,
+            max=5000.0,
+            mean=2000.0,
+            std=500.0,
+            p2=200.0,
+            p98=4800.0,
+            valid_percent=100.0,
+            histogram_counts=[],
+            histogram_bins=[],
+        )
+        for i, desc in enumerate(["Green", "Band2", "Red", "RedEdge", "NIR"], start=1)
+    ]
+    ms_res = classify_raster(
+        data_bands=[1, 2, 3, 4, 5],
+        dtype="uint16",
+        has_colormap=False,
+        embedded_colormap=None,
+        nodata=None,
+        crs_wkt=None,
+        tags={},
+        display_name="ms5_collision.tif",
+        descriptions=["Green", "Band2", "Red", "RedEdge", "NIR"],
+        bands_stats=stats,
+        primary_band_sample=None,
+    )
+    true_color = next(p for p in ms_res.spectral_presets if p.id == "true_color")
+    assert true_color.bidx == [3, 2, 1]
+    assert len(set(true_color.bidx or [])) == 3

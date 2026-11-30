@@ -158,9 +158,13 @@ def _has_elevation_signal(
     tags: dict[str, str],
     text: str,
 ) -> bool:
-    if dtype not in ("float32", "float64", "int16"):
+    if dtype not in ("float32", "float64", "int16", "uint16"):
         return False
-    if nodata_val is not None and any(abs(nodata_val - s) < 1e-6 for s in _ELEV_NODATA_SENTINELS):
+    if (
+        dtype != "uint16"
+        and nodata_val is not None
+        and any(abs(nodata_val - s) < 1e-6 for s in _ELEV_NODATA_SENTINELS)
+    ):
         return True
     if crs_wkt is not None:
         upper_wkt = crs_wkt.upper()
@@ -263,6 +267,8 @@ def _build_multispectral_presets(
             or data_bands[3]
         )
         nir = _find_band_by_keywords(data_bands, descriptions, ("nir", "840")) or data_bands[4]
+        if len({blue, green, red, re_band, nir}) != 5:
+            blue, green, red, re_band, nir = data_bands[:5]
 
         rgb_bidx = [red, green, blue]
         cir_bidx = [nir, red, green]

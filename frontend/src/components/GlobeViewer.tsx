@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  BoundingSphere,
   Cartesian2,
+  Cartesian3,
   Cartographic,
   Color,
+  EllipsoidTerrainProvider,
+  HeadingPitchRange,
   ImageryLayer,
   Math as CesiumMath,
   NeverTileDiscardPolicy,
@@ -19,10 +23,17 @@ import {
 import "cesium/Build/Cesium/Widgets/widgets.css";
 
 import { apiClient } from "../api/client";
-import type { LayerDetail, PointQueryResponse, RenderParams } from "../types/api";
+import type { LayerDetail, LayerSummary, PointQueryResponse, RenderParams } from "../types/api";
+import {
+  computeDemElevationStats,
+  DEFAULT_TERRAIN_TILE_SIZE,
+  DemTerrainProvider,
+  isTerrainCapable,
+  splitLonIntervals,
+} from "../utils/demTerrainProvider";
 import { formatCoordinates, formatNumber, pluralTiles } from "../utils/format";
-import { renderMockTile } from "../utils/mockTiles";
-import { buildTileUrlTemplate } from "../utils/tileUrl";
+import { renderMockTerrainTile, renderMockTile } from "../utils/mockTiles";
+import { buildTerrainTileUrlTemplate, buildTileUrlTemplate } from "../utils/tileUrl";
 import styles from "./GlobeViewer.module.css";
 import ui from "./ui.module.css";
 
@@ -37,6 +48,7 @@ export interface FlyTarget {
   layer: LayerDetail;
   /** Increments on every request so flying to the same layer twice still triggers. */
   seq: number;
+  oblique?: boolean;
 }
 
 interface GlobeViewerProps {
@@ -46,6 +58,12 @@ interface GlobeViewerProps {
   apiBaseUrl?: string;
   mockMode: boolean;
   colormaps: Record<string, string[]>;
+  terrainLayerId?: string | null;
+  terrainLayer?: LayerDetail | null;
+  terrainCandidates?: LayerSummary[];
+  terrainExaggeration?: number;
+  onSelectTerrain?: (id: string | null) => void;
+  onTerrainExaggerationChange?: (value: number) => void;
 }
 
 type BasemapId = "osm" | "carto-light" | "carto-dark";
@@ -106,7 +124,27 @@ interface HudState {
 function containsPoint(layer: LayerDetail, lon: number, lat: number): boolean {
   if (!layer.bounds_wgs84) return false;
   const [west, south, east, north] = layer.bounds_wgs84;
-  return lon >= west && lon <= east && lat >= south && lat <= north;
+  if (lat < south || lat > north) return false;
+  return splitLonIntervals(west, east).some(([w, e]) => lon >= w && lon <= e);
+}
+
+function boundsOverlap(
+  a: [number, number, number, number],
+  b: [number, number, number, number],
+): boolean {
+  if (a[3] < b[1] || a[1] > b[3]) return false;
+  const aIntervals = splitLonIntervals(a[0], a[2]);
+  const bIntervals = splitLonIntervals(b[0], b[2]);
+  return aIntervals.some(([aw, ae]) => bIntervals.some(([bw, be]) => ae >= bw && aw <= be));
+}
+
+function parseNodata(nodata: number | string | null | undefined): number | null {
+  if (typeof nodata === "number") return Number.isFinite(nodata) ? nodata : null;
+  if (typeof nodata === "string" && nodata.trim() !== "") {
+    const parsed = Number(nodata);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function createLayerProvider(
@@ -148,6 +186,12 @@ export function GlobeViewer({
   apiBaseUrl = "",
   mockMode,
   colormaps,
+  terrainLayerId,
+  terrainLayer = null,
+  terrainCandidates = [],
+  terrainExaggeration = 1,
+  onSelectTerrain,
+  onTerrainExaggerationChange,
 }: GlobeViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<Viewer | null>(null);
@@ -155,28 +199,32 @@ export function GlobeViewer({
   const imageryMapRef = useRef<Map<string, { imagery: ImageryLayer; key: string }>>(new Map());
   const layersRef = useRef(layers);
   const colormapsRef = useRef(colormaps);
+  const terrainLayerRef = useRef(terrainLayer);
+  const terrainExaggerationRef = useRef(terrainExaggeration);
   const querySeqRef = useRef(0);
   const pointAbortRef = useRef<AbortController | null>(null);
   /** Old imagery kept under its replacement so a style change does not blank the layer. */
   const retiringRef = useRef<Array<{ imagery: ImageryLayer; replacement: ImageryLayer }>>([]);
   const retireTimerRef = useRef<number | null>(null);
   const [basemap, setBasemap] = useState<BasemapId>("osm");
+  const [isOblique, setIsOblique] = useState(false);
   const [hud, setHud] = useState<HudState | null>(null);
   // A boolean, not the queue length: React then skips the per-frame updates while tiles load.
   const [tilesLoading, setTilesLoading] = useState(false);
   const [tileErrors, setTileErrors] = useState<Record<string, number>>({});
   const tileErrorCountsRef = useRef<Record<string, number>>({});
   const tileErrorTimerRef = useRef<number | null>(null);
+  const unmountedRef = useRef(false);
 
   const setTileErrorCount = (id: string, count: number | null) => {
     const counts = { ...tileErrorCountsRef.current };
     if (count === null) delete counts[id];
     else counts[id] = count;
     tileErrorCountsRef.current = counts;
-    if (tileErrorTimerRef.current !== null) return;
+    if (unmountedRef.current || tileErrorTimerRef.current !== null) return;
     tileErrorTimerRef.current = window.setTimeout(() => {
       tileErrorTimerRef.current = null;
-      setTileErrors(tileErrorCountsRef.current);
+      if (!unmountedRef.current) setTileErrors(tileErrorCountsRef.current);
     }, TILE_ERROR_FLUSH_MS);
   };
   const setTileErrorCountRef = useRef(setTileErrorCount);
@@ -185,6 +233,8 @@ export function GlobeViewer({
   useEffect(() => {
     layersRef.current = layers;
     colormapsRef.current = colormaps;
+    terrainLayerRef.current = terrainLayer;
+    terrainExaggerationRef.current = terrainExaggeration;
   });
 
   const flushRetiring = useCallback(() => {
@@ -201,7 +251,10 @@ export function GlobeViewer({
   handleClickRef.current = (position: Cartesian2) => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
-    const cartesian = viewer.camera.pickEllipsoid(position, viewer.scene.globe.ellipsoid);
+    const ray = viewer.camera.getPickRay(position);
+    const cartesian =
+      (ray ? viewer.scene.globe.pick(ray, viewer.scene) : undefined) ??
+      viewer.camera.pickEllipsoid(position, viewer.scene.globe.ellipsoid);
     if (!cartesian) return;
     const carto = Cartographic.fromCartesian(cartesian);
     const lon = CesiumMath.toDegrees(carto.longitude);
@@ -256,6 +309,7 @@ export function GlobeViewer({
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    unmountedRef.current = false;
 
     const viewer = new Viewer(container, {
       baseLayer: false,
@@ -287,6 +341,9 @@ export function GlobeViewer({
         if (queued === 0) flushRetiring();
       },
     );
+    const removeCameraListener = viewer.camera.moveEnd.addEventListener(() => {
+      setIsOblique(viewer.camera.pitch > CesiumMath.toRadians(-70));
+    });
     // Cesium has no localization: translate the only visible caption of the credit bar.
     const expandLink = viewer.bottomContainer.querySelector(".cesium-credit-expand-link");
     if (expandLink) expandLink.textContent = "Источники данных";
@@ -299,11 +356,15 @@ export function GlobeViewer({
 
     const registry = imageryMapRef.current;
     return () => {
+      unmountedRef.current = true;
+      pointAbortRef.current?.abort();
+      pointAbortRef.current = null;
       if (tileErrorTimerRef.current !== null) window.clearTimeout(tileErrorTimerRef.current);
       tileErrorTimerRef.current = null;
       if (retireTimerRef.current !== null) window.clearTimeout(retireTimerRef.current);
       retireTimerRef.current = null;
       retiringRef.current = [];
+      removeCameraListener();
       removeProgressListener();
       handler.destroy();
       registry.clear();
@@ -461,42 +522,250 @@ export function GlobeViewer({
     viewer.scene.requestRender();
   }, [layers, apiBaseUrl, mockMode, colormapsVersion, flushRetiring]);
 
+  const terrainId = terrainLayer?.id ?? null;
+  const terrainStatus = terrainLayer?.status ?? null;
+  const terrainBoundsKey = terrainLayer?.bounds_wgs84 ? terrainLayer.bounds_wgs84.join(",") : "";
+  const terrainWidth = terrainLayer?.width ?? 0;
+  const terrainHeight = terrainLayer?.height ?? 0;
+  const terrainNodata = parseNodata(terrainLayer?.nodata);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) return;
+    const activeTerrain = terrainLayerRef.current;
+
+    if (activeTerrain && terrainStatus === "ready" && activeTerrain.bounds_wgs84) {
+      const urlTemplate = buildTerrainTileUrlTemplate(
+        activeTerrain.id,
+        {
+          size: DEFAULT_TERRAIN_TILE_SIZE,
+          resampling: "bilinear",
+          nodata: terrainNodata,
+          fill: 0,
+        },
+        apiBaseUrl,
+      );
+      const provider = new DemTerrainProvider({
+        layer: activeTerrain,
+        urlTemplate,
+        size: DEFAULT_TERRAIN_TILE_SIZE,
+        mockTileGenerator: mockMode
+          ? (rect, size) => renderMockTerrainTile(rect, activeTerrain, size)
+          : undefined,
+      });
+      const errorKey = `terrain:${activeTerrain.id}`;
+      setTileErrorCountRef.current(errorKey, null);
+      let failed = 0;
+      const removeListener = provider.errorEvent.addEventListener(() => {
+        failed += 1;
+        setTileErrorCountRef.current(errorKey, failed);
+      });
+
+      viewer.terrainProvider = provider;
+      viewer.scene.globe.depthTestAgainstTerrain = true;
+      viewer.scene.globe.showSkirts = true;
+      viewer.scene.requestRender();
+
+      return () => {
+        removeListener();
+        if (!unmountedRef.current) {
+          setTileErrorCountRef.current(errorKey, null);
+        }
+      };
+    }
+
+    if (!(viewer.terrainProvider instanceof EllipsoidTerrainProvider)) {
+      viewer.terrainProvider = new EllipsoidTerrainProvider();
+    }
+    viewer.scene.globe.depthTestAgainstTerrain = false;
+    viewer.scene.requestRender();
+  }, [
+    terrainId,
+    terrainStatus,
+    terrainBoundsKey,
+    terrainWidth,
+    terrainHeight,
+    terrainNodata,
+    apiBaseUrl,
+    mockMode,
+  ]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) return;
+    viewer.scene.verticalExaggeration = terrainLayer ? terrainExaggeration : 1.0;
+    viewer.scene.verticalExaggerationRelativeHeight = 0.0;
+    viewer.scene.requestRender();
+  }, [terrainLayer, terrainExaggeration]);
+
   useEffect(() => {
     const viewer = viewerRef.current;
     const bounds = flyTarget?.layer.bounds_wgs84;
     if (!viewer || viewer.isDestroyed() || !bounds) return;
     const [west, south, east, north] = bounds;
+    const rect = Rectangle.fromDegrees(west, south, east, north);
     const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const duration = reduceMotion ? 0 : 1.2;
+    const activeTerrain = terrainLayerRef.current;
+    const exaggeration = terrainExaggerationRef.current;
+    const overlapsActiveTerrain = Boolean(
+      activeTerrain &&
+      (activeTerrain.id === flyTarget.layer.id ||
+        (activeTerrain.bounds_wgs84 && boundsOverlap(activeTerrain.bounds_wgs84, bounds))),
+    );
+
+    if (flyTarget.oblique || overlapsActiveTerrain) {
+      let surfaceHeight = 0;
+      if (activeTerrain && overlapsActiveTerrain) {
+        surfaceHeight = computeDemElevationStats(activeTerrain).mean * exaggeration;
+      } else if (!activeTerrain && flyTarget.oblique && isTerrainCapable(flyTarget.layer)) {
+        surfaceHeight = computeDemElevationStats(flyTarget.layer).mean * exaggeration;
+      }
+
+      const sphere = BoundingSphere.fromRectangle3D(
+        rect,
+        viewer.scene.globe.ellipsoid,
+        surfaceHeight,
+      );
+      viewer.camera.flyToBoundingSphere(sphere, {
+        offset: new HeadingPitchRange(
+          CesiumMath.toRadians(25),
+          CesiumMath.toRadians(-32),
+          Math.max(sphere.radius * 2.4, 300),
+        ),
+        duration,
+      });
+      if (flyTarget.oblique) setIsOblique(true);
+      viewer.scene.requestRender();
+      return;
+    }
+
     viewer.camera.flyTo({
-      destination: Rectangle.fromDegrees(west, south, east, north),
-      duration: reduceMotion ? 0 : 1.2,
+      destination: rect,
+      duration,
     });
+    viewer.scene.requestRender();
   }, [flyTarget]);
+
+  const toggleCameraTilt = useCallback(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) return;
+    const canvas = viewer.scene.canvas;
+    const centerPx = new Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2);
+    const ray = viewer.camera.getPickRay(centerPx);
+    let targetCenter =
+      (ray ? viewer.scene.globe.pick(ray, viewer.scene) : undefined) ??
+      viewer.camera.pickEllipsoid(centerPx, viewer.scene.globe.ellipsoid);
+
+    let range = 0;
+    if (targetCenter) {
+      range = Cartesian3.distance(viewer.camera.positionWC, targetCenter);
+    } else if (terrainLayer?.bounds_wgs84) {
+      const [west, south, east, north] = terrainLayer.bounds_wgs84;
+      const rect = Rectangle.fromDegrees(west, south, east, north);
+      const elev = computeDemElevationStats(terrainLayer).mean * terrainExaggeration;
+      const sphere = BoundingSphere.fromRectangle3D(rect, viewer.scene.globe.ellipsoid, elev);
+      targetCenter = sphere.center;
+      range = Math.max(sphere.radius * 2.4, 300);
+    }
+    if (!targetCenter) return;
+
+    const nextOblique = !isOblique;
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    viewer.camera.flyToBoundingSphere(new BoundingSphere(targetCenter, 0), {
+      offset: new HeadingPitchRange(
+        nextOblique ? CesiumMath.toRadians(25) : 0,
+        nextOblique ? CesiumMath.toRadians(-32) : CesiumMath.toRadians(-89.5),
+        Math.max(range, 300),
+      ),
+      duration: reduceMotion ? 0 : 0.6,
+    });
+    setIsOblique(nextOblique);
+    viewer.scene.requestRender();
+  }, [isOblique, terrainLayer, terrainExaggeration]);
 
   return (
     <div className={styles.root}>
       <div ref={containerRef} className={styles.canvas} />
 
-      <label className={styles.basemap}>
-        <span className={ui.hint}>Подложка</span>
-        <select
-          className={ui.select}
-          value={basemap}
-          onChange={(e) => setBasemap(e.target.value as BasemapId)}
-        >
-          {BASEMAPS.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className={styles.topBar}>
+        <label className={styles.basemap}>
+          <span className={ui.hint}>Подложка</span>
+          <select
+            className={ui.select}
+            value={basemap}
+            onChange={(e) => setBasemap(e.target.value as BasemapId)}
+          >
+            {BASEMAPS.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </label>
 
-      {mockMode && <span className={styles.mockBadge}>Демо: тайлы нарисованы в браузере</span>}
+        {(terrainCandidates.length > 0 || terrainLayer) && (
+          <div className={styles.terrainBar}>
+            <label className={styles.terrainField}>
+              <span className={ui.hint}>3D-рельеф</span>
+              <select
+                className={ui.select}
+                value={terrainLayerId ?? terrainLayer?.id ?? ""}
+                onChange={(e) => onSelectTerrain?.(e.target.value || null)}
+              >
+                <option value="">Плоский глобус</option>
+                {terrainCandidates.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {terrainLayer && (
+              <>
+                <label className={styles.terrainField}>
+                  <span className={ui.hint}>Высоты</span>
+                  <input
+                    type="range"
+                    className={styles.exaggerationSlider}
+                    aria-label="Масштаб высот 3D"
+                    aria-valuetext={`${formatNumber(terrainExaggeration, 1)}×`}
+                    min={1}
+                    max={10}
+                    step={0.5}
+                    value={terrainExaggeration}
+                    onChange={(e) => onTerrainExaggerationChange?.(Number(e.target.value))}
+                  />
+                  <span className={`${styles.exaggerationValue} tabular`}>
+                    {formatNumber(terrainExaggeration, 1)}×
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  className={ui.btn}
+                  aria-pressed={isOblique}
+                  onClick={toggleCameraTilt}
+                >
+                  {isOblique ? "Вид сверху" : "3D-ракурс"}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {mockMode && <span className={styles.mockBadge}>Демо: тайлы нарисованы в браузере</span>}
+      </div>
 
       <div className={styles.statusStack}>
         {Object.entries(tileErrors).map(([id, count]) => {
-          const name = layers.find((entry) => entry.layer.id === id)?.layer.name ?? id;
+          const terrainId = id.startsWith("terrain:") ? id.slice("terrain:".length) : null;
+          const name = terrainId
+            ? `${
+                terrainLayer?.id === terrainId
+                  ? terrainLayer.name
+                  : (terrainCandidates.find((c) => c.id === terrainId)?.name ?? terrainId)
+              } (3D-рельеф)`
+            : (layers.find((entry) => entry.layer.id === id)?.layer.name ?? id);
           return (
             <div key={id} className={styles.tileError} role="status">
               <span>

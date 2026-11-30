@@ -154,14 +154,14 @@ export function validateExpression(expression: string, bandCount: number): strin
   if (trimmed.length > MAX_EXPRESSION_LENGTH) {
     return `Формула длиннее ${MAX_EXPRESSION_LENGTH} символов`;
   }
-  const tokens = trimmed.match(/b\d+|\d+(?:\.\d+)?|[()+\-*/]|\s+|./g) ?? [];
+  const tokens = trimmed.match(/b[1-9]\d*|\d+(?:\.\d+)?|[()+\-*/]|\s+|./g) ?? [];
   let bands = 0;
   let depth = 0;
   // Operands and binary operators must alternate; only a unary minus may precede an operand.
   let expectOperand = true;
   for (const token of tokens) {
     if (/^\s+$/.test(token)) continue;
-    if (/^b\d+$/.test(token) || /^\d+(?:\.\d+)?$/.test(token)) {
+    if (/^b[1-9]\d*$/.test(token) || /^\d+(?:\.\d+)?$/.test(token)) {
       if (!expectOperand) return `Пропущен оператор перед «${token}»`;
       if (token.startsWith("b")) {
         const band = Number(token.slice(1));

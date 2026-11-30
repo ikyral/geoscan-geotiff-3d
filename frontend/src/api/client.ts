@@ -95,7 +95,15 @@ export class ApiClient {
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}${path}`, init);
-    } catch {
+    } catch (err) {
+      if (
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (typeof err === "object" &&
+          err !== null &&
+          (err as { name?: string }).name === "AbortError")
+      ) {
+        throw err;
+      }
       // fetch rejects only on network failures, with an English browser message.
       throw new ApiError(0, OFFLINE_MESSAGE);
     }
@@ -183,6 +191,9 @@ export class ApiClient {
     signal?: AbortSignal,
   ): Promise<UploadResponse> {
     if (this.mockMode) {
+      if (signal?.aborted) {
+        throw new ApiError(0, UPLOAD_CANCELLED);
+      }
       onProgress?.(0.5);
       const added: LayerSummary[] = files.map((file, idx) => {
         const id = `mock-upload-${Date.now()}-${idx}`;
@@ -221,9 +232,17 @@ export class ApiClient {
       };
       xhr.onload = () => {
         const body: unknown = xhr.response;
-        if (xhr.status >= 200 && xhr.status < 300 && body) {
-          onProgress?.(1);
-          resolve(body as UploadResponse);
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (
+            body &&
+            typeof body === "object" &&
+            Array.isArray((body as { layers?: unknown }).layers)
+          ) {
+            onProgress?.(1);
+            resolve(body as UploadResponse);
+            return;
+          }
+          reject(new ApiError(xhr.status, "Сервер вернул некорректный ответ"));
           return;
         }
         reject(new ApiError(xhr.status, extractDetail(body) ?? `HTTP ${xhr.status}`));

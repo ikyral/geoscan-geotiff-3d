@@ -100,6 +100,7 @@ describe("spectral utils", () => {
     expect(validateExpression("b1(b2)", 6)).toMatch(/Пропущен оператор/);
     expect(validateExpression("b1*/b2", 6)).toMatch(/без левого операнда/);
     expect(validateExpression("b1+()", 6)).toMatch(/Пустые скобки/);
+    expect(validateExpression("b01+b2", 6)).toMatch(/Недопустимый символ/);
   });
 });
 

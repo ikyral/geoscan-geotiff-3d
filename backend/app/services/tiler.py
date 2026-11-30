@@ -9,6 +9,7 @@ import re
 import struct
 import threading
 import warnings
+import weakref
 import zlib
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -28,7 +29,12 @@ from rasterio import windows
 from rasterio.crs import CRS
 from rasterio.dtypes import dtype_ranges
 from rasterio.enums import ColorInterp, MaskFlags, Resampling
-from rasterio.errors import NotGeoreferencedWarning, RasterioError
+from rasterio.errors import (
+    NotGeoreferencedWarning,
+    RasterioError,
+    RasterioIOError,
+    WarpOperationError,
+)
 from rasterio.io import DatasetReader
 from rasterio.transform import Affine, from_bounds
 from rasterio.vrt import WarpedVRT
@@ -42,6 +48,10 @@ from app.services.classifier import CVD_SAFE_PALETTE
 TILE_SIZE = 256
 HILLSHADE_BUFFER = 2
 MAX_EXPRESSION_LENGTH = 128
+DEFAULT_TERRAIN_SIZE = 65
+MIN_TERRAIN_SIZE = 17
+MAX_TERRAIN_SIZE = 129
+_TERRAIN_MAX_ZOOM = 24
 _WEB_MERCATOR_CRS = CRS.from_epsg(3857)
 _WGS84_CRS = CRS.from_epsg(4326)
 _OVERVIEW_RATIO_TOLERANCE = 1.15
@@ -147,6 +157,8 @@ def evaluate_expression(expression: str, band_arrays: dict[int, np.ndarray]) -> 
     except ZeroDivisionError:
         first_arr = next(iter(band_arrays.values()))
         return np.full(first_arr.shape, np.nan, dtype=np.float32)
+    except (NotImplementedError, RuntimeError) as exc:
+        raise ValueError("Expression is too complex to evaluate.") from exc
     return np.asarray(result, dtype=np.float32)
 
 
@@ -530,6 +542,29 @@ def _bounds_intersect(a: list[float], b: tuple[float, float, float, float]) -> b
     return False
 
 
+def _geographic_tile_bounds(z: int, x: int, y: int) -> tuple[float, float, float, float]:
+    """Compute (west, south, east, north) WGS84 bounds for a GeographicTilingScheme tile."""
+    if z < 0 or z > _TERRAIN_MAX_ZOOM:
+        raise ValueError(f"Invalid terrain zoom level z={z}; expected 0..{_TERRAIN_MAX_ZOOM}.")
+    x_tiles = 2 << z
+    y_tiles = 1 << z
+    if x < 0 or x >= x_tiles or y < 0 or y >= y_tiles:
+        raise ValueError(f"Invalid terrain tile coordinates z={z}, x={x}, y={y}.")
+    tile_w = 360.0 / x_tiles
+    tile_h = 180.0 / y_tiles
+    west = -180.0 + x * tile_w
+    east = -180.0 + (x + 1) * tile_w
+    north = 90.0 - y * tile_h
+    south = 90.0 - (y + 1) * tile_h
+    return (west, south, east, north)
+
+
+@lru_cache(maxsize=32)
+def _flat_terrain_bytes(size: int, fill: float) -> bytes:
+    """Generate and cache a flat (size, size) little-endian float32 heightmap."""
+    return np.full((size, size), fill, dtype="<f4").tobytes()
+
+
 def _active_path(record: StoredLayerRecord) -> Path:
     if record.cog_path is not None and record.cog_path.exists():
         return record.cog_path
@@ -575,6 +610,8 @@ def _extract_array_and_valid(
             alpha_valid = alpha_band >= 65535
         elif alpha_band.dtype == np.uint8:
             alpha_valid = alpha_band >= 255
+        elif alpha_band.dtype == np.int16:
+            alpha_valid = alpha_band >= 32767
         else:
             alpha_valid = alpha_band > 0
         valid = alpha_valid & np.all(np.isfinite(data), axis=0)
@@ -617,8 +654,18 @@ def _fit_max_size(height: float, width: float, max_size: int) -> tuple[int, int]
     return out_h, out_w
 
 
+def _matches_nodata(arr: np.ndarray, nodata: float) -> np.ndarray:
+    """Return a boolean mask where elements match nodata (with float32 tolerance)."""
+    if arr.dtype == np.float32:
+        return np.asarray(
+            np.isclose(arr, np.float32(nodata), rtol=1e-6, atol=1e-5),
+            dtype=bool,
+        )
+    return np.asarray(arr == nodata, dtype=bool)
+
+
 def _normalize_nodata_for_dtype(nodata: float | None, dtype_str: str) -> float | None:
-    """Ignore out-of-range or fractional nodata sentinels on integer rasters."""
+    """Ignore out-of-range or fractional nodata sentinels on integer rasters and round float32."""
     if nodata is None:
         return None
     dt = np.dtype(dtype_str)
@@ -628,6 +675,10 @@ def _normalize_nodata_for_dtype(nodata: float | None, dtype_str: str) -> float |
         iinfo = np.iinfo(dt)
         if not (iinfo.min <= int(nodata) <= iinfo.max):
             return None
+    elif dt == np.dtype("float32") and math.isfinite(nodata):
+        with np.errstate(over="ignore"):
+            nd_f32 = float(np.asarray(nodata, dtype=np.float32).item())
+        return nd_f32 if math.isfinite(nd_f32) else None
     return nodata
 
 
@@ -658,6 +709,7 @@ class _DatasetMeta:
     colorinterp: tuple[ColorInterp, ...]
     dtypes: tuple[str, ...]
     nodata: float | None
+    nodatavals: tuple[float | None, ...]
     has_per_dataset_mask: bool
     has_internal_mask: bool
     transparent_palette_values: dict[int, frozenset[int]]
@@ -680,6 +732,25 @@ class _PreparedTileRequest:
     cache_key: tuple[Any, ...]
 
 
+@dataclass(frozen=True)
+class _PreparedTerrainRequest:
+    """Validated and resolved parameters for terrain heightmap cache lookup or rendering."""
+
+    detail: LayerDetail
+    west: float
+    south: float
+    east: float
+    north: float
+    dx: float
+    dy: float
+    size: int
+    resampling: ResamplingMethod
+    nodata: float | None
+    fill: float
+    oob_flat: bool
+    cache_key: tuple[Any, ...]
+
+
 class TileService:
     """Thread-safe dynamic tile, preview, and point inspection service."""
 
@@ -699,6 +770,9 @@ class TileService:
             maxsize=max(eff_raw_size, 1)
         )
         self._preview_cache: LRUCache[tuple[str, str, int], bytes] = LRUCache(maxsize=128)
+        self._terrain_cache: LRUCache[tuple[Any, ...], tuple[bytes, bool]] = LRUCache(
+            maxsize=max(cache_size, 1)
+        )
         self._meta_cache: LRUCache[tuple[int, str, str, int], _DatasetMeta] = LRUCache(maxsize=256)
         self._cache_enabled = cache_size > 0
         self._png_compress_level = png_compress_level
@@ -707,9 +781,22 @@ class TileService:
         self._layer_generations: dict[str, int] = {}
         self._inflight_tiles: dict[tuple[Any, ...], threading.Event] = {}
         self._inflight_previews: dict[tuple[str, str, int], threading.Event] = {}
+        self._inflight_terrain: dict[tuple[Any, ...], threading.Event] = {}
         self._close_epoch = 0
         self._thread_states: list[_ThreadDatasetState] = []
         self._local = threading.local()
+
+    def _retire_thread_state(self, state: _ThreadDatasetState) -> None:
+        with self._lock, contextlib.suppress(ValueError):
+            self._thread_states.remove(state)
+        to_close: list[DatasetReader] = []
+        with state.lock:
+            if state.datasets:
+                to_close = list(state.datasets.values())
+                state.datasets.clear()
+        for ds in to_close:
+            with contextlib.suppress(Exception):
+                ds.close()
 
     def _thread_state(self) -> _ThreadDatasetState:
         state = getattr(self._local, "dataset_state", None)
@@ -719,6 +806,7 @@ class TileService:
             self._local.datasets = state.datasets
             with self._lock:
                 self._thread_states.append(state)
+            weakref.finalize(threading.current_thread(), self._retire_thread_state, state)
         return cast(_ThreadDatasetState, state)
 
     def _thread_datasets(self) -> OrderedDict[tuple[int, str, str, int, int], DatasetReader]:
@@ -876,10 +964,32 @@ class TileService:
             tr = ds.transform
             native_res_3857 = max(math.hypot(tr.a, tr.b), math.hypot(tr.d, tr.e), 1e-9)
         elif crs is not None:
-            tr3857, _, _ = calculate_default_transform(
-                crs, _WEB_MERCATOR_CRS, ds.width, ds.height, *bounds
-            )
-            native_res_3857 = max(abs(float(tr3857.a)), abs(float(tr3857.e)), 1e-9)
+            try:
+                tr3857, _, _ = calculate_default_transform(
+                    crs, _WEB_MERCATOR_CRS, ds.width, ds.height, *bounds
+                )
+                native_res_3857 = max(abs(float(tr3857.a)), abs(float(tr3857.e)), 1e-9)
+            except RasterioError:
+                try:
+                    w84, s84, e84, n84 = transform_bounds(crs, _WGS84_CRS, *bounds, densify_pts=21)
+                    s84_c = max(-85.05, min(85.05, s84))
+                    n84_c = max(-85.05, min(85.05, n84))
+                    if s84_c < n84_c and w84 < e84:
+                        tr3857, _, _ = calculate_default_transform(
+                            _WGS84_CRS,
+                            _WEB_MERCATOR_CRS,
+                            ds.width,
+                            ds.height,
+                            w84,
+                            s84_c,
+                            e84,
+                            n84_c,
+                        )
+                        native_res_3857 = max(abs(float(tr3857.a)), abs(float(tr3857.e)), 1e-9)
+                    else:
+                        native_res_3857 = 1.0
+                except RasterioError:
+                    native_res_3857 = 1.0
         else:
             native_res_3857 = 1.0
 
@@ -909,6 +1019,7 @@ class TileService:
             colorinterp=tuple(ds.colorinterp),
             dtypes=tuple(str(dt) for dt in ds.dtypes),
             nodata=float(ds.nodata) if ds.nodata is not None else None,
+            nodatavals=tuple(float(v) if v is not None else None for v in ds.nodatavals),
             has_per_dataset_mask=has_per_dataset_mask,
             has_internal_mask=has_internal_mask,
             transparent_palette_values=transparent_palette_values,
@@ -921,7 +1032,12 @@ class TileService:
         """Evict all cached tiles, previews, metadata, and bump generation for a layer."""
         with self._lock:
             self._layer_generations[layer_id] = self._layer_generations.get(layer_id, 0) + 1
-            for cache in (self._cache, self._raw_cache, self._preview_cache):
+            for cache in (
+                self._cache,
+                self._raw_cache,
+                self._preview_cache,
+                self._terrain_cache,
+            ):
                 keys = [k for k in cache if k[0] == layer_id]
                 for key in keys:
                     cache.pop(key, None)
@@ -950,6 +1066,7 @@ class TileService:
             self._cache.clear()
             self._raw_cache.clear()
             self._preview_cache.clear()
+            self._terrain_cache.clear()
             self._meta_cache.clear()
             states = list(self._thread_states)
 
@@ -1254,7 +1371,7 @@ class TileService:
                 if math.isnan(eff_ds_nodata):
                     valid &= ~np.any(np.isnan(data), axis=0)
                 else:
-                    valid &= ~np.any(data == eff_ds_nodata, axis=0)
+                    valid &= ~np.any(_matches_nodata(data, eff_ds_nodata), axis=0)
             return data, valid
 
         target_ci = target_ds.colorinterp
@@ -1310,7 +1427,7 @@ class TileService:
                 if math.isnan(eff_ds_nodata):
                     valid &= ~np.any(np.isnan(values), axis=0)
                 else:
-                    valid &= np.all(values != eff_ds_nodata, axis=0)
+                    valid &= ~np.any(_matches_nodata(values, eff_ds_nodata), axis=0)
             return values, valid
 
         if eff_ds_nodata is not None:
@@ -1329,12 +1446,14 @@ class TileService:
                 valid = (~np.any(np.ma.getmaskarray(raw_res), axis=0)) & np.all(
                     np.isfinite(values), axis=0
                 )
+                if not math.isnan(eff_ds_nodata):
+                    valid &= ~np.any(_matches_nodata(values, eff_ds_nodata), axis=0)
             else:
                 values = np.asarray(raw_res)
                 if math.isnan(eff_ds_nodata):
                     valid = np.all(np.isfinite(values), axis=0)
                 else:
-                    valid = np.all(values != eff_ds_nodata, axis=0) & np.all(
+                    valid = (~np.any(_matches_nodata(values, eff_ds_nodata), axis=0)) & np.all(
                         np.isfinite(values), axis=0
                     )
                 if boundless and meta.has_per_dataset_mask:
@@ -1462,9 +1581,14 @@ class TileService:
                         np.zeros((len(base_bands), out_dim, out_dim), dtype=arr.dtype),
                         np.zeros((out_dim, out_dim), dtype=bool),
                     )
-                opaque = (
-                    65535 if a_raw.dtype == np.uint16 else (255 if a_raw.dtype == np.uint8 else 1)
-                )
+                if a_raw.dtype == np.uint16:
+                    opaque = 65535
+                elif a_raw.dtype == np.uint8:
+                    opaque = 255
+                elif a_raw.dtype == np.int16:
+                    opaque = 32767
+                else:
+                    opaque = 1
                 all_valid = int(a_raw.min()) >= opaque
             if all_valid and arr.dtype.kind == "f":
                 all_valid = bool(np.isfinite(arr[:-1]).all())
@@ -1472,12 +1596,12 @@ class TileService:
                 if math.isnan(eff_ds_nodata):
                     all_valid = not bool(np.isnan(arr[:-1]).any())
                 else:
-                    all_valid = not bool(np.any(arr[:-1] == eff_ds_nodata))
+                    all_valid = not bool(np.any(_matches_nodata(arr[:-1], eff_ds_nodata)))
         else:
             if arr.dtype.kind == "f":
                 bad = ~np.isfinite(arr)
                 if eff_ds_nodata is not None and not math.isnan(eff_ds_nodata):
-                    bad |= arr == eff_ds_nodata
+                    bad |= _matches_nodata(arr, eff_ds_nodata)
                 if bool(bad.all()):
                     return (
                         np.zeros((len(base_bands), out_dim, out_dim), dtype=arr.dtype),
@@ -1485,7 +1609,7 @@ class TileService:
                     )
                 all_valid = not bool(bad.any())
             elif eff_ds_nodata is not None and not math.isnan(eff_ds_nodata):
-                bad = arr == eff_ds_nodata
+                bad = _matches_nodata(arr, eff_ds_nodata)
                 if bool(bad.all()):
                     return (
                         np.zeros((len(base_bands), out_dim, out_dim), dtype=arr.dtype),
@@ -1575,7 +1699,7 @@ class TileService:
                 if math.isnan(eff_ds_nodata):
                     valid_out &= ~np.any(np.isnan(data_out), axis=0)
                 else:
-                    valid_out &= ~np.any(data_out == eff_ds_nodata, axis=0)
+                    valid_out &= ~np.any(_matches_nodata(data_out, eff_ds_nodata), axis=0)
             return data_out, valid_out
 
         return None
@@ -1619,9 +1743,21 @@ class TileService:
                 detail.alpha_band is not None
                 and meta.colorinterp[detail.alpha_band - 1] != ColorInterp.alpha
             )
+            primary_band_idx = base_bands[0]
+            primary_dtype = (
+                meta.dtypes[primary_band_idx - 1]
+                if primary_band_idx - 1 < len(meta.dtypes)
+                else meta.dtypes[0]
+            )
+            fallback_nodata = (
+                meta.nodatavals[primary_band_idx - 1]
+                if primary_band_idx - 1 < len(meta.nodatavals)
+                and meta.nodatavals[primary_band_idx - 1] is not None
+                else meta.nodata
+            )
             eff_ds_nodata = _normalize_nodata_for_dtype(
-                eff_nodata if eff_nodata is not None else meta.nodata,
-                meta.dtypes[0],
+                eff_nodata if eff_nodata is not None else fallback_nodata,
+                primary_dtype,
             )
             has_alpha = ColorInterp.alpha in meta.colorinterp
 
@@ -1932,6 +2068,309 @@ class TileService:
                         self._inflight_tiles.pop(prep.cache_key, None)
                 event.set()
 
+    def _prepare_terrain_request(
+        self,
+        *,
+        record: StoredLayerRecord,
+        z: int,
+        x: int,
+        y: int,
+        size: int = DEFAULT_TERRAIN_SIZE,
+        resampling: ResamplingMethod = "bilinear",
+        nodata: float | None = None,
+        fill: float = 0.0,
+    ) -> _PreparedTerrainRequest:
+        """Validate terrain tile parameters and check OOB fast-path without touching disk."""
+        detail = record.detail
+        if (
+            detail.raster_kind not in ("dem_elevation", "single_band_continuous")
+            or not detail.data_bands
+        ):
+            raise ValueError(
+                "3D terrain tiles are only supported for single-band elevation rasters."
+            )
+        if size < MIN_TERRAIN_SIZE or size > MAX_TERRAIN_SIZE:
+            raise ValueError(
+                f"Terrain tile size must be between {MIN_TERRAIN_SIZE} and {MAX_TERRAIN_SIZE}."
+            )
+        if resampling not in ("nearest", "bilinear", "cubic"):
+            raise ValueError(f"Unsupported resampling method '{resampling}'.")
+        if not math.isfinite(fill) or abs(fill) > float(np.finfo(np.float32).max):
+            raise ValueError("Terrain fill value must be a finite float32.")
+        if nodata is not None and not math.isfinite(nodata):
+            raise ValueError("Terrain nodata value must be finite.")
+
+        west, south, east, north = _geographic_tile_bounds(z, x, y)
+        dx = (east - west) / float(size - 1)
+        dy = (north - south) / float(size - 1)
+
+        oob_flat = detail.bounds_wgs84 is None or not _bounds_intersect(
+            detail.bounds_wgs84,
+            (west - dx, south - dy, east + dx, north + dy),
+        )
+        if not oob_flat and detail.bounds_wgs84 is not None:
+            lw, ls, le, ln = detail.bounds_wgs84
+            layer_lon_span = max((le - lw) if lw <= le else ((180.0 - lw) + (le + 180.0)), 0.0)
+            layer_lat_span = max(ln - ls, 0.0)
+            if max(layer_lon_span / dx, layer_lat_span / dy) < 0.5:
+                oob_flat = True
+        path_key = str(record.cog_path if record.cog_path is not None else record.source_path)
+        cache_key = (
+            detail.id,
+            path_key,
+            z,
+            x,
+            y,
+            size,
+            resampling,
+            nodata,
+            fill,
+        )
+        return _PreparedTerrainRequest(
+            detail=detail,
+            west=west,
+            south=south,
+            east=east,
+            north=north,
+            dx=dx,
+            dy=dy,
+            size=size,
+            resampling=resampling,
+            nodata=nodata,
+            fill=fill,
+            oob_flat=oob_flat,
+            cache_key=cache_key,
+        )
+
+    def get_cached_terrain_tile(
+        self,
+        *,
+        record: StoredLayerRecord,
+        z: int,
+        x: int,
+        y: int,
+        size: int = DEFAULT_TERRAIN_SIZE,
+        resampling: ResamplingMethod = "bilinear",
+        nodata: float | None = None,
+        fill: float = 0.0,
+    ) -> tuple[bytes, bool] | None:
+        """Fast O(1) validation + terrain heightmap cache lookup without touching disk."""
+        prep = self._prepare_terrain_request(
+            record=record,
+            z=z,
+            x=x,
+            y=y,
+            size=size,
+            resampling=resampling,
+            nodata=nodata,
+            fill=fill,
+        )
+        if prep.oob_flat:
+            return (_flat_terrain_bytes(prep.size, prep.fill), False)
+        if not self._cache_enabled:
+            return None
+        with self._lock:
+            return self._terrain_cache.get(prep.cache_key)
+
+    def render_terrain_tile(
+        self,
+        *,
+        record: StoredLayerRecord,
+        z: int,
+        x: int,
+        y: int,
+        size: int = DEFAULT_TERRAIN_SIZE,
+        resampling: ResamplingMethod = "bilinear",
+        nodata: float | None = None,
+        fill: float = 0.0,
+    ) -> tuple[bytes, bool]:
+        """Render a vertex-aligned GeographicTilingScheme float32 heightmap tile."""
+        prep = self._prepare_terrain_request(
+            record=record,
+            z=z,
+            x=x,
+            y=y,
+            size=size,
+            resampling=resampling,
+            nodata=nodata,
+            fill=fill,
+        )
+        if prep.oob_flat:
+            return (_flat_terrain_bytes(prep.size, prep.fill), False)
+
+        detail = prep.detail
+        event: threading.Event | None = None
+        is_leader = False
+        if self._cache_enabled:
+            wait_event: threading.Event | None = None
+            with self._lock:
+                cached = self._terrain_cache.get(prep.cache_key)
+                if cached is not None:
+                    return cached
+                existing_event = self._inflight_terrain.get(prep.cache_key)
+                if existing_event is None:
+                    event = threading.Event()
+                    self._inflight_terrain[prep.cache_key] = event
+                    is_leader = True
+                else:
+                    wait_event = existing_event
+            if wait_event is not None:
+                wait_event.wait(timeout=30.0)
+                with self._lock:
+                    cached = self._terrain_cache.get(prep.cache_key)
+                if cached is not None:
+                    return cached
+
+        try:
+            start_gen, start_epoch = self._current_generation_and_epoch(detail.id)
+            active_path = _active_path(record)
+            dst_transform = Affine(
+                prep.dx,
+                0.0,
+                prep.west - prep.dx * 0.5,
+                0.0,
+                -prep.dy,
+                prep.north + prep.dy * 0.5,
+            )
+
+            with self._dataset_lease():
+                generation, epoch = self._current_generation_and_epoch(detail.id)
+                meta = self._load_dataset_meta(detail.id, active_path, generation, epoch)
+                tile_res_3857 = prep.dx * (20037508.342789244 / 180.0)
+                ovr_idx = _select_overview_level(
+                    meta.overviews, tile_res_3857 / meta.native_res_3857
+                )
+                ds = self._get_dataset(detail.id, active_path, ovr_idx, generation, epoch)
+
+                band_idx = detail.data_bands[0]
+                band_dtype = (
+                    meta.dtypes[band_idx - 1] if band_idx <= len(meta.dtypes) else meta.dtypes[0]
+                )
+                raw_nodata = prep.nodata
+                if raw_nodata is None:
+                    raw_nodata = detail.default_render_params.nodata
+                if raw_nodata is None:
+                    raw_nodata = (
+                        meta.nodatavals[band_idx - 1]
+                        if band_idx - 1 < len(meta.nodatavals)
+                        else meta.nodata
+                    )
+                eff_ds_nodata = _normalize_nodata_for_dtype(raw_nodata, band_dtype)
+                has_alpha = detail.alpha_band is not None or ColorInterp.alpha in meta.colorinterp
+                shifted_alpha = (
+                    detail.alpha_band is not None
+                    and len(meta.colorinterp) >= detail.alpha_band
+                    and meta.colorinterp[detail.alpha_band - 1] != ColorInterp.alpha
+                )
+
+                vrt_params: dict[str, Any] = {
+                    "crs": _WGS84_CRS,
+                    "transform": dst_transform,
+                    "width": prep.size,
+                    "height": prep.size,
+                    "resampling": Resampling[prep.resampling],
+                    "dtype": "float32",
+                    "NUM_THREADS": "1",
+                }
+                if eff_ds_nodata is not None and not (has_alpha and eff_ds_nodata > 0):
+                    vrt_params["nodata"] = float("nan")
+                    vrt_params["src_nodata"] = eff_ds_nodata
+                    vrt_params["add_alpha"] = False
+                else:
+                    vrt_params["add_alpha"] = not has_alpha
+
+                has_data = False
+                raw = np.empty((prep.size, prep.size), dtype=np.float32)
+                valid = np.zeros((prep.size, prep.size), dtype=bool)
+                try:
+                    with WarpedVRT(ds, **vrt_params) as vrt:
+                        masked = vrt.read(band_idx, masked=True)
+                        raw = np.asarray(masked.data, dtype=np.float32)
+                        valid = (~np.ma.getmaskarray(masked)) & np.isfinite(raw)
+                        if eff_ds_nodata is not None and math.isfinite(eff_ds_nodata):
+                            valid &= ~np.isclose(
+                                raw, np.float32(eff_ds_nodata), rtol=1e-6, atol=1e-5
+                            )
+                        if ColorInterp.alpha in vrt.colorinterp:
+                            alpha_idx = vrt.colorinterp.index(ColorInterp.alpha) + 1
+                            alpha_band_arr = np.asarray(vrt.read(alpha_idx))
+                            valid &= np.isfinite(alpha_band_arr)
+                            if prep.resampling == "nearest":
+                                valid &= alpha_band_arr > 0
+                            else:
+                                if vrt_params.get("add_alpha"):
+                                    alpha_dtype = "uint8"
+                                elif ColorInterp.alpha in meta.colorinterp:
+                                    alpha_dtype = meta.dtypes[
+                                        meta.colorinterp.index(ColorInterp.alpha)
+                                    ]
+                                elif detail.alpha_band is not None and detail.alpha_band - 1 < len(
+                                    meta.dtypes
+                                ):
+                                    alpha_dtype = meta.dtypes[detail.alpha_band - 1]
+                                else:
+                                    alpha_dtype = "float32"
+
+                                if alpha_dtype == "uint8":
+                                    valid &= alpha_band_arr >= 127.5
+                                elif alpha_dtype == "uint16":
+                                    valid &= alpha_band_arr >= 32767.5
+                                elif alpha_dtype == "int16":
+                                    valid &= alpha_band_arr >= 16383.5
+                                else:
+                                    valid &= alpha_band_arr > 0.5
+                        elif (
+                            detail.alpha_band is not None
+                            and len(meta.colorinterp) >= detail.alpha_band
+                            and shifted_alpha
+                        ):
+                            alpha_band_arr = np.asarray(vrt.read(detail.alpha_band))
+                            valid &= np.isfinite(alpha_band_arr)
+                            if prep.resampling == "nearest":
+                                valid &= alpha_band_arr > 0
+                            else:
+                                alpha_dtype = (
+                                    meta.dtypes[detail.alpha_band - 1]
+                                    if detail.alpha_band - 1 < len(meta.dtypes)
+                                    else "float32"
+                                )
+                                if alpha_dtype == "uint16":
+                                    valid &= alpha_band_arr >= 65534.5
+                                elif alpha_dtype == "uint8":
+                                    valid &= alpha_band_arr >= 254.5
+                                elif alpha_dtype == "int16":
+                                    valid &= alpha_band_arr >= 32766.5
+                                else:
+                                    valid &= alpha_band_arr > 0
+                    has_data = bool(np.any(valid))
+                except RasterioIOError:
+                    raise
+                except (WarpOperationError, RasterioError):
+                    has_data = False
+
+            if has_data:
+                heights = np.full((prep.size, prep.size), prep.fill, dtype="<f4")
+                heights[valid] = raw[valid]
+                payload = heights.tobytes()
+            else:
+                payload = _flat_terrain_bytes(prep.size, prep.fill)
+
+            result = (payload, has_data)
+            if self._cache_enabled:
+                with self._lock:
+                    if (
+                        self._close_epoch == start_epoch
+                        and self._layer_generations.get(detail.id, 0) == start_gen
+                    ):
+                        self._terrain_cache[prep.cache_key] = result
+            return result
+        finally:
+            if is_leader and event is not None:
+                with self._lock:
+                    if self._inflight_terrain.get(prep.cache_key) is event:
+                        self._inflight_terrain.pop(prep.cache_key, None)
+                event.set()
+
     def get_cached_preview(self, record: StoredLayerRecord, max_size: int = 256) -> bytes | None:
         """Fast O(1) preview PNG cache lookup without touching the filesystem."""
         if not self._cache_enabled:
@@ -1944,6 +2383,7 @@ class TileService:
     def render_preview(self, record: StoredLayerRecord, max_size: int = 256) -> bytes:
         """Render a PNG thumbnail preview using the layer's default render configuration."""
         detail = record.detail
+        start_gen, start_epoch = self._current_generation_and_epoch(detail.id)
         active_path = _active_path(record)
         preview_key = (detail.id, str(active_path), max_size)
         event: threading.Event | None = None
@@ -1990,9 +2430,21 @@ class TileService:
                     detail.alpha_band is not None
                     and meta.colorinterp[detail.alpha_band - 1] != ColorInterp.alpha
                 )
+                primary_band_idx = base_bands[0]
+                primary_dtype = (
+                    meta.dtypes[primary_band_idx - 1]
+                    if primary_band_idx - 1 < len(meta.dtypes)
+                    else meta.dtypes[0]
+                )
+                fallback_nodata = (
+                    meta.nodatavals[primary_band_idx - 1]
+                    if primary_band_idx - 1 < len(meta.nodatavals)
+                    and meta.nodatavals[primary_band_idx - 1] is not None
+                    else meta.nodata
+                )
                 eff_ds_nodata = _normalize_nodata_for_dtype(
-                    defaults.nodata if defaults.nodata is not None else meta.nodata,
-                    meta.dtypes[0],
+                    defaults.nodata if defaults.nodata is not None else fallback_nodata,
+                    primary_dtype,
                 )
                 preview_resampling: ResamplingMethod = (
                     "nearest" if not meta.overviews else defaults.resampling
@@ -2167,8 +2619,8 @@ class TileService:
             if self._cache_enabled:
                 with self._lock:
                     if (
-                        self._close_epoch == epoch
-                        and self._layer_generations.get(detail.id, 0) == generation
+                        self._close_epoch == start_epoch
+                        and self._layer_generations.get(detail.id, 0) == start_gen
                     ):
                         self._preview_cache[preview_key] = png_bytes
             return png_bytes
@@ -2263,7 +2715,6 @@ class TileService:
             raw_mask = np.ma.getmaskarray(sample_arr)
             band_mask = np.asarray(raw_mask[: len(sample_bands)], dtype=bool)
 
-        eff_ds_nodata = eff_nodata if eff_nodata is not None else meta.nodata
         band_values: dict[str, float | None] = {}
         numeric_by_band: dict[int, float] = {}
         data_band_set = set(detail.data_bands)
@@ -2271,13 +2722,27 @@ class TileService:
         for pos, band_idx in enumerate(sample_bands):
             val = float(raw_vals[pos])
             is_masked = bool(band_mask[pos]) or not math.isfinite(val)
-            if (
-                not is_masked
-                and eff_ds_nodata is not None
-                and not math.isnan(eff_ds_nodata)
-                and val == eff_ds_nodata
-            ):
-                is_masked = True
+            band_dtype = (
+                meta.dtypes[band_idx - 1] if band_idx - 1 < len(meta.dtypes) else meta.dtypes[0]
+            )
+            raw_band_nodata = (
+                eff_nodata
+                if eff_nodata is not None
+                else (
+                    meta.nodatavals[band_idx - 1]
+                    if band_idx - 1 < len(meta.nodatavals)
+                    and meta.nodatavals[band_idx - 1] is not None
+                    else meta.nodata
+                )
+            )
+            band_nodata = _normalize_nodata_for_dtype(raw_band_nodata, band_dtype)
+            if not is_masked and band_nodata is not None and math.isfinite(band_nodata):
+                if band_dtype == "float32":
+                    is_masked = math.isclose(
+                        val, float(np.float32(band_nodata)), rel_tol=1e-6, abs_tol=1e-5
+                    )
+                else:
+                    is_masked = val == band_nodata
             if (
                 not is_masked
                 and transparent_vals

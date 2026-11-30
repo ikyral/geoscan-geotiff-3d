@@ -216,6 +216,116 @@ describe("useLayerWorkspace edge cases", () => {
 
     await waitFor(() => expect(result.current.selectedDetail?.status).toBe("ready"));
   });
+
+  it("clears selectedId and terrainLayerId when a layer vanishes from applyList", async () => {
+    apiClient.setMockMode(false);
+    const dem = detailOf({ id: "dem-1", status: "ready" });
+    let listData: LayerSummary[] = [summaryOf(dem)];
+    vi.spyOn(apiClient, "getHealth").mockResolvedValue(HEALTH);
+    vi.spyOn(apiClient, "getPresets").mockResolvedValue(structuredClone(MOCK_PRESETS));
+    vi.spyOn(apiClient, "listLayers").mockImplementation(async () => listData);
+    vi.spyOn(apiClient, "getLayerDetail").mockResolvedValue(structuredClone(dem));
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.selectedId).toBe("dem-1"));
+    act(() => result.current.setTerrainLayer("dem-1", { flyTo: false }));
+    await waitFor(() => expect(result.current.terrainLayerId).toBe("dem-1"));
+
+    listData = [];
+    await act(() => result.current.retry());
+
+    expect(result.current.selectedId).toBeNull();
+    expect(result.current.terrainLayerId).toBeNull();
+  });
+
+  it("rolls back terrainLayerId when ensureDetail fails or returns non-capable layer", async () => {
+    apiClient.setMockMode(false);
+    const demSummary: LayerSummary = {
+      ...summaryOf(detailOf({ id: "dem-fail" })),
+      raster_kind: "dem_elevation",
+      status: "ready",
+    };
+    vi.spyOn(apiClient, "getHealth").mockResolvedValue(HEALTH);
+    vi.spyOn(apiClient, "getPresets").mockResolvedValue(structuredClone(MOCK_PRESETS));
+    vi.spyOn(apiClient, "listLayers").mockResolvedValue([demSummary]);
+    const detailSpy = vi
+      .spyOn(apiClient, "getLayerDetail")
+      .mockRejectedValueOnce(new ApiError(500, "Server error"))
+      .mockRejectedValueOnce(new ApiError(500, "Server error"));
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.layers).toHaveLength(1));
+
+    act(() => result.current.setTerrainLayer("dem-fail", { flyTo: false }));
+    await waitFor(() => expect(result.current.terrainLayerId).toBeNull());
+
+    // Now return a layer that lacks bounds_wgs84 (not terrain-capable)
+    detailSpy.mockResolvedValue(detailOf({ id: "dem-fail", bounds_wgs84: null }));
+    act(() => result.current.setTerrainLayer("dem-fail", { flyTo: false }));
+    await waitFor(() => expect(result.current.terrainLayerId).toBeNull());
+  });
+
+  it("ignores stale deleteLayer and rescan responses after mockMode toggle", async () => {
+    apiClient.setMockMode(false);
+    const uploaded = detailOf({ id: "u-1", source: "uploaded" });
+    const healthSpy = vi.spyOn(apiClient, "getHealth").mockResolvedValue(HEALTH);
+    const presetsSpy = vi
+      .spyOn(apiClient, "getPresets")
+      .mockResolvedValue(structuredClone(MOCK_PRESETS));
+    const listSpy = vi.spyOn(apiClient, "listLayers").mockResolvedValue([summaryOf(uploaded)]);
+    const detailSpy = vi
+      .spyOn(apiClient, "getLayerDetail")
+      .mockResolvedValue(structuredClone(uploaded));
+
+    let resolveDelete!: () => void;
+    vi.spyOn(apiClient, "deleteLayer").mockImplementation(
+      () =>
+        new Promise<void>((r) => {
+          resolveDelete = r;
+        }),
+    );
+    let resolveRescan!: (val: {
+      discovered: number;
+      already_indexed: number;
+      queued_for_cog: number;
+    }) => void;
+    vi.spyOn(apiClient, "rescan").mockImplementation(
+      () =>
+        new Promise((r) => {
+          resolveRescan = r;
+        }),
+    );
+
+    const { result, rerender } = renderHook(({ mock }) => useLayerWorkspace(mock), {
+      initialProps: { mock: false },
+    });
+    await waitFor(() => expect(result.current.layers).toHaveLength(1));
+
+    let delPromise!: Promise<void>;
+    let rescanPromise!: Promise<void>;
+    act(() => {
+      delPromise = result.current.deleteLayer("u-1");
+      rescanPromise = result.current.rescan();
+    });
+
+    healthSpy.mockRestore();
+    presetsSpy.mockRestore();
+    listSpy.mockRestore();
+    detailSpy.mockRestore();
+    apiClient.setMockMode(true);
+    rerender({ mock: true });
+    await waitFor(() => expect(result.current.layers.length).toBe(MOCK_LAYERS.length));
+
+    await act(async () => {
+      resolveDelete();
+      resolveRescan({ discovered: 99, already_indexed: 0, queued_for_cog: 0 });
+      await Promise.all([delPromise, rescanPromise]);
+    });
+
+    expect(result.current.toasts).toHaveLength(0);
+    expect(result.current.deletingIds).toHaveLength(0);
+    expect(result.current.rescanning).toBe(false);
+  });
 });
 
 describe("useLayerWorkspace in mock mode", () => {

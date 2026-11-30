@@ -21,10 +21,34 @@ export const MOCK_PRESETS: PresetsResponse = {
       stops: ["#000004", "#57106E", "#BB3754", "#F98E09", "#FCFFA4"],
     },
     {
+      id: "magma",
+      name: "Magma",
+      category: "sequential",
+      stops: ["#000004", "#51127C", "#B73779", "#FB8861", "#FCFDBF"],
+    },
+    {
+      id: "plasma",
+      name: "Plasma",
+      category: "sequential",
+      stops: ["#0D0887", "#7E03A8", "#CC4778", "#F89540", "#F0F921"],
+    },
+    {
+      id: "cividis",
+      name: "Cividis (CVD-safe)",
+      category: "sequential",
+      stops: ["#00224E", "#414D6B", "#7C7B78", "#BCAF6F", "#FEE838"],
+    },
+    {
       id: "rdylgn",
       name: "RdYlGn (NDVI)",
       category: "diverging",
       stops: ["#A50026", "#F46D43", "#FFFFBF", "#66BD63", "#006837"],
+    },
+    {
+      id: "coolwarm",
+      name: "Coolwarm",
+      category: "diverging",
+      stops: ["#3B4CC0", "#8DB0FE", "#DDDDDD", "#F4987A", "#B40426"],
     },
     {
       id: "gray",
@@ -47,6 +71,13 @@ export const MOCK_PRESETS: PresetsResponse = {
       formula_template: "(b{nir}-b{rededge})/(b{nir}+b{rededge})",
       default_colormap: "viridis",
       default_rescale: "-0.2,0.7",
+    },
+    {
+      id: "gndvi",
+      name: "GNDVI ((NIR - Green) / (NIR + Green))",
+      formula_template: "(b{nir}-b{green})/(b{nir}+b{green})",
+      default_colormap: "rdylgn",
+      default_rescale: "-0.2,0.9",
     },
   ],
 };

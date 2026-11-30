@@ -40,6 +40,8 @@ def _validate_wgs84_bounds(west: float, south: float, east: float, north: float)
     clamped_n = max(-90.0, min(90.0, float(north)))
     if clamped_s >= clamped_n:
         raise ValueError("Invalid raster latitude bounds (south >= north).")
+    if clamped_w == clamped_e:
+        raise ValueError("Invalid raster longitude bounds (west == east).")
     return [clamped_w, clamped_s, clamped_e, clamped_n]
 
 
@@ -428,7 +430,7 @@ def inspect_geotiff_header(
         dataset_mask: np.ndarray | None = None
         if alpha_band is None:
             mask_flags = src.mask_flag_enums[data_bands[0] - 1]
-            if MaskFlags.per_dataset in mask_flags and MaskFlags.nodata not in mask_flags:
+            if MaskFlags.per_dataset in mask_flags and MaskFlags.alpha not in mask_flags:
                 dataset_mask = src.read_masks(
                     data_bands[0],
                     out_shape=(out_h, out_w),

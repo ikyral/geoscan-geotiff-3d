@@ -95,6 +95,7 @@ def create_app() -> FastAPI:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Terrain-Size", "X-Terrain-Has-Data"],
     )
 
     app.include_router(health.router)

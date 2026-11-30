@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
-from rasterio.errors import RasterioIOError
+from rasterio.errors import RasterioError, RasterioIOError
 
 from app.config import Settings
 from app.db import LayerRepository
@@ -90,6 +91,7 @@ async def upload_layers(request: Request) -> UploadResponse:
     settings: Settings = request.app.state.settings
     repo: LayerRepository = request.app.state.repo
     cog_pipeline: CogPipeline = request.app.state.cog_pipeline
+    tiler: TileService = request.app.state.tiler
     created_paths: list[Path] = []
     upserted_ids: list[str] = []
     commit_lock = threading.Lock()
@@ -97,13 +99,20 @@ async def upload_layers(request: Request) -> UploadResponse:
 
     def _commit_staged(staged_items: list[tuple[LayerDetail, Path, int]]) -> list[LayerSummary]:
         created: list[LayerSummary] = []
-        for detail, target_path, mtime_ns in staged_items:
-            with commit_lock:
+        pending_cog: list[tuple[LayerDetail, Path, int]] = []
+        with commit_lock:
+            if rollback_started:
+                return created
+            for detail, target_path, mtime_ns in staged_items:
                 if rollback_started:
                     break
                 repo.upsert(detail=detail, source_path=target_path, mtime_ns=mtime_ns)
                 upserted_ids.append(detail.id)
                 if not detail.processing_flags.is_zero_copy:
+                    pending_cog.append((detail, target_path, mtime_ns))
+                created.append(LayerSummary.model_validate(detail.model_dump()))
+            if not rollback_started:
+                for detail, target_path, mtime_ns in pending_cog:
                     cog_pipeline.submit(
                         layer_id=detail.id,
                         source_path=target_path,
@@ -111,7 +120,6 @@ async def upload_layers(request: Request) -> UploadResponse:
                         dtype=detail.dtype,
                         expected_mtime_ns=mtime_ns,
                     )
-                created.append(LayerSummary.model_validate(detail.model_dump()))
         return created
 
     def _rollback_staged() -> None:
@@ -120,6 +128,8 @@ async def upload_layers(request: Request) -> UploadResponse:
             rollback_started = True
             for lid in upserted_ids:
                 repo.delete(lid)
+                tiler.invalidate_layer(lid)
+                (settings.cogs_dir / f"{lid}.tif").unlink(missing_ok=True)
             for path in created_paths:
                 path.unlink(missing_ok=True)
 
@@ -160,7 +170,10 @@ async def upload_layers(request: Request) -> UploadResponse:
         created = await asyncio.to_thread(_commit_staged, staged)
         return UploadResponse(layers=created)
     except BaseException:
-        await asyncio.to_thread(_rollback_staged)
+        rollback_task = asyncio.create_task(asyncio.to_thread(_rollback_staged))
+        while not rollback_task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(rollback_task)
         raise
 
 
@@ -204,7 +217,6 @@ async def delete_layer(layer_id: str, request: Request) -> Response:
         if record.cog_path is not None:
             record.cog_path.unlink(missing_ok=True)
         (settings.cogs_dir / f"{layer_id}.tif").unlink(missing_ok=True)
-        (settings.cogs_dir / f"{layer_id}.tmp.tif").unlink(missing_ok=True)
 
     await asyncio.to_thread(_delete_artifacts)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -214,7 +226,10 @@ async def delete_layer(layer_id: str, request: Request) -> Response:
     "/{layer_id}/point",
     response_model=PointQueryResponse,
     operation_id="queryLayerPoint",
-    responses={404: {"description": "Layer not found or coordinate outside bounds"}},
+    responses={
+        400: {"description": "Invalid expression or unreadable raster"},
+        404: {"description": "Layer not found or coordinate outside bounds"},
+    },
 )
 async def query_layer_point(
     layer_id: str,
@@ -242,10 +257,16 @@ async def query_layer_point(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Raster file is temporarily unavailable.",
         ) from exc
+    except RasterioError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unable to sample raster at the requested coordinate.",
+        ) from exc
 
 
 @router.get(
     "/{layer_id}/preview.png",
+    response_class=Response,
     operation_id="getLayerPreview",
     responses={
         200: {"description": "PNG preview image", "content": {"image/png": {}}},
@@ -284,6 +305,11 @@ async def get_layer_preview(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Raster file is temporarily unavailable.",
+        ) from exc
+    except RasterioError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unable to render raster preview.",
         ) from exc
 
     return Response(

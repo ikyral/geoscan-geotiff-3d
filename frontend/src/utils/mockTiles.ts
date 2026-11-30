@@ -1,5 +1,6 @@
 import type { BandStats, LayerDetail, RenderParams } from "../types/api";
 import { hexToRgb, parseRescale, parseStops, sampleRgbStops, type Rgb } from "./colormap";
+import { splitLonIntervals } from "./demTerrainProvider";
 
 /**
  * Mock tiles are drawn on the main thread: 128 px is 4x less work than 256 px and Cesium
@@ -7,12 +8,12 @@ import { hexToRgb, parseRescale, parseStops, sampleRgbStops, type Rgb } from "./
  */
 const MOCK_TILE_SIZE = 128;
 
-interface DegreeRectangle {
+export type DegreeRectangle = {
   west: number;
   south: number;
   east: number;
   north: number;
-}
+};
 
 interface MockTileOptions {
   layer: LayerDetail;
@@ -23,10 +24,14 @@ interface MockTileOptions {
 
 const FALLBACK_STOPS: Record<string, string[]> = {
   terrain: ["#333399", "#00A65A", "#E6E664", "#8B5A2B", "#FFFFFF"],
-  inferno: ["#000004", "#57106E", "#BB3754", "#F98E09", "#FCFFA4"],
-  rdylgn: ["#A50026", "#F46D43", "#FFFFBF", "#66BD63", "#006837"],
   viridis: ["#440154", "#3B528B", "#21918C", "#5EC962", "#FDE725"],
-  gray: ["#000000", "#FFFFFF"],
+  inferno: ["#000004", "#57106E", "#BB3754", "#F98E09", "#FCFFA4"],
+  magma: ["#000004", "#51127C", "#B73779", "#FB8861", "#FCFDBF"],
+  plasma: ["#0D0887", "#7E03A8", "#CC4778", "#F89540", "#F0F921"],
+  cividis: ["#00224E", "#414D6B", "#7C7B78", "#BCAF6F", "#FEE838"],
+  rdylgn: ["#A50026", "#F46D43", "#FFFFBF", "#66BD63", "#006837"],
+  coolwarm: ["#3B4CC0", "#8DB0FE", "#DDDDDD", "#F4987A", "#B40426"],
+  gray: ["#000000", "#555555", "#AAAAAA", "#FFFFFF"],
 };
 
 function hashString(text: string): number {
@@ -191,4 +196,58 @@ export function renderMockTile(
 
   ctx.putImageData(image, 0, 0);
   return canvas;
+}
+
+/**
+ * Procedurally sample a Float32 heightmap tile (in meters) for mock 3D terrain mode.
+ * Vertices are placed on the exact tile grid (`0..size-1`) so adjacent tiles share identical
+ * edge elevations without seams. Vertices outside `bounds_wgs84` receive `0`.
+ */
+export function renderMockTerrainTile(
+  tile: DegreeRectangle,
+  layer: LayerDetail,
+  size = 65,
+): Float32Array {
+  const heights = new Float32Array(size * size);
+  if (!layer.bounds_wgs84 || size <= 0) return heights;
+
+  const [west, south, east, north] = layer.bounds_wgs84;
+  if (tile.north < south || tile.south > north) {
+    return heights;
+  }
+  const lonIntervals = splitLonIntervals(west, east);
+  if (!lonIntervals.some(([w, e]) => tile.east >= w && tile.west <= e)) {
+    return heights;
+  }
+
+  const spanLon = Math.max(1e-9, west <= east ? east - west : 180 - west + (east + 180));
+  const spanLat = north - south || 1e-9;
+  const phase = hashString(`${layer.id}|`) * 6;
+  const band = layer.data_bands[0] ?? 1;
+  const elev = bandField(band, phase);
+  const stat = statsFor(layer, band);
+  const p2 = stat?.p2 ?? 0;
+  const spread = stat ? stat.p98 - stat.p2 : 0;
+  const minElev = stat ? Math.min(stat.min, stat.max) : 0;
+  const maxElev = stat ? Math.max(stat.min, stat.max) : 255;
+  const denom = size > 1 ? size - 1 : 1;
+
+  for (let row = 0; row < size; row += 1) {
+    const lat = tile.north - (row / denom) * (tile.north - tile.south);
+    const v = (north - lat) / spanLat;
+    if (v < 0 || v > 1) continue;
+    for (let col = 0; col < size; col += 1) {
+      const lon = tile.west + (col / denom) * (tile.east - tile.west);
+      const u =
+        west <= east ? (lon - west) / spanLon : ((lon >= west ? lon : lon + 360) - west) / spanLon;
+      if (u < 0 || u > 1) continue;
+
+      const f = elev(u, v);
+      const raw = stat ? p2 + (f - 0.1) * 1.25 * spread : f * 255;
+      const clamped = Math.min(maxElev, Math.max(minElev, raw));
+      heights[row * size + col] = Number.isFinite(clamped) ? clamped : 0;
+    }
+  }
+
+  return heights;
 }

@@ -14,6 +14,7 @@ import type {
   PresetsResponse,
   RenderParams,
 } from "../types/api";
+import { isTerrainCapable } from "../utils/demTerrainProvider";
 import { PENDING_STATUSES } from "../utils/format";
 
 export const POLL_INTERVAL_MS = 1500;
@@ -65,6 +66,8 @@ export function useLayerWorkspace(mockMode: boolean) {
   const [viewState, setViewState] = useState<Record<string, LayerViewState>>({});
   const [renderParams, setRenderParams] = useState<Record<string, RenderParams>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [terrainLayerId, setTerrainLayerId] = useState<string | null>(null);
+  const [terrainExaggeration, setTerrainExaggerationState] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
   /** False until the first list arrives after a start or an API mode switch. */
   const [listLoaded, setListLoaded] = useState(false);
@@ -83,6 +86,7 @@ export function useLayerWorkspace(mockMode: boolean) {
   const detailRequestsRef = useRef<Map<string, Promise<LayerDetail | null>>>(new Map());
   const toastSeqRef = useRef(0);
   const offlineRef = useRef(false);
+  const terrainLayerIdRef = useRef<string | null>(null);
   /** The first ready layer is shown once per API mode, even if the server comes up late. */
   const initialPickDoneRef = useRef(false);
 
@@ -104,8 +108,12 @@ export function useLayerWorkspace(mockMode: boolean) {
     setViewState((prev) => ({ ...prev, [id]: { ...(prev[id] ?? DEFAULT_VIEW_STATE), ...patch } }));
   }, []);
 
-  const requestFlyTo = useCallback((layer: LayerDetail) => {
-    setFlyTarget((prev) => ({ layer, seq: (prev?.seq ?? 0) + 1 }));
+  const requestFlyTo = useCallback((layer: LayerDetail, oblique?: boolean) => {
+    setFlyTarget((prev) => ({
+      layer,
+      seq: (prev?.seq ?? 0) + 1,
+      ...(oblique ? { oblique: true } : {}),
+    }));
   }, []);
 
   const storeDetail = useCallback((detail: LayerDetail) => {
@@ -189,8 +197,19 @@ export function useLayerWorkspace(mockMode: boolean) {
           void fetchDetail(l.id).then((detail) => detail && revealUploaded(detail));
         }
       }
+      const byId = new Map(list.map((l) => [l.id, l]));
       setListLoaded(true);
-      setSummaries(Object.fromEntries(list.map((l) => [l.id, l])));
+      const nextSummaries = Object.fromEntries(byId);
+      summariesRef.current = nextSummaries;
+      setSummaries(nextSummaries);
+      setSelectedId((prev) => (prev && byId.has(prev) ? prev : null));
+      if (terrainLayerIdRef.current) {
+        const terrainSummary = byId.get(terrainLayerIdRef.current);
+        if (!terrainSummary || !isTerrainCapable(terrainSummary)) {
+          terrainLayerIdRef.current = null;
+          setTerrainLayerId(null);
+        }
+      }
       setOrder((prev) => mergeOrder(prev, list));
       setDetails((prev) => {
         const next: Record<string, LayerDetail> = {};
@@ -266,12 +285,19 @@ export function useLayerWorkspace(mockMode: boolean) {
     setError(null);
     setListLoaded(false);
     setDeletingIds([]);
+    setRescanning(false);
+    summariesRef.current = {};
     setSummaries({});
     setDetails({});
     setOrder([]);
     setViewState({});
     setRenderParams({});
     setSelectedId(null);
+    terrainLayerIdRef.current = null;
+    setTerrainLayerId(null);
+    setTerrainExaggerationState(1);
+    setFlyTarget(null);
+    setToasts([]);
     setOffline(false);
     offlineRef.current = false;
     autoShowRef.current.clear();
@@ -353,10 +379,10 @@ export function useLayerWorkspace(mockMode: boolean) {
   // detail: refetch it for layers on screen, otherwise they stay blank until the next click.
   useEffect(() => {
     for (const id of order) {
-      const wanted = id === selectedId || viewState[id]?.visible;
+      const wanted = id === selectedId || id === terrainLayerId || viewState[id]?.visible;
       if (wanted && summaries[id]?.status === "ready" && !details[id]) void fetchDetail(id);
     }
-  }, [order, summaries, details, selectedId, viewState, fetchDetail]);
+  }, [order, summaries, details, selectedId, terrainLayerId, viewState, fetchDetail]);
 
   const ensureDetail = useCallback(
     (id: string) => {
@@ -414,20 +440,29 @@ export function useLayerWorkspace(mockMode: boolean) {
 
   const deleteLayer = useCallback(
     async (id: string) => {
+      const mode = apiClient.isMockMode;
       const name = summariesRef.current[id]?.name ?? id;
       setDeletingIds((prev) => [...prev, id]);
       try {
         await apiClient.deleteLayer(id);
       } catch (err) {
-        setError(describeError(err, "Не удалось удалить слой"));
+        if (apiClient.isMockMode === mode) {
+          setError(describeError(err, "Не удалось удалить слой"));
+        }
         return;
       } finally {
-        setDeletingIds((prev) => prev.filter((other) => other !== id));
+        if (apiClient.isMockMode === mode) {
+          setDeletingIds((prev) => prev.filter((other) => other !== id));
+        }
       }
+      if (apiClient.isMockMode !== mode) return;
       // Drop the layer right away: the list refresh below may fail, the server already forgot it.
       autoShowRef.current.delete(id);
       seededRef.current.delete(id);
       setSelectedId((prev) => (prev === id ? null : prev));
+      if (terrainLayerIdRef.current === id) terrainLayerIdRef.current = null;
+      setTerrainLayerId((prev) => (prev === id ? null : prev));
+      summariesRef.current = omit(summariesRef.current, id);
       setSummaries((prev) => omit(prev, id));
       setDetails((prev) => omit(prev, id));
       setOrder((prev) => prev.filter((other) => other !== id));
@@ -440,19 +475,25 @@ export function useLayerWorkspace(mockMode: boolean) {
   );
 
   const rescan = useCallback(async () => {
+    const mode = apiClient.isMockMode;
     setRescanning(true);
     setError(null);
     try {
       const result = await apiClient.rescan();
+      if (apiClient.isMockMode !== mode) return;
       pushToast(
         `Найдено новых: ${result.discovered}, уже в каталоге: ${result.already_indexed}, ` +
           `в очереди на COG: ${result.queued_for_cog}`,
       );
       await refreshList();
     } catch (err) {
-      setError(describeError(err, "Не удалось пересканировать папку"));
+      if (apiClient.isMockMode === mode) {
+        setError(describeError(err, "Не удалось пересканировать папку"));
+      }
     } finally {
-      setRescanning(false);
+      if (apiClient.isMockMode === mode) {
+        setRescanning(false);
+      }
     }
   }, [refreshList, pushToast]);
 
@@ -489,13 +530,59 @@ export function useLayerWorkspace(mockMode: boolean) {
   );
 
   const updateRenderParams = useCallback((id: string, params: RenderParams) => {
+    if (!summariesRef.current[id]) return;
     setRenderParams((prev) => ({ ...prev, [id]: params }));
+  }, []);
+
+  const setTerrainLayer = useCallback(
+    (id: string | null, options?: { flyTo?: boolean }) => {
+      if (!id) {
+        terrainLayerIdRef.current = null;
+        setTerrainLayerId(null);
+        return;
+      }
+      const existing = summariesRef.current[id];
+      if (existing && !isTerrainCapable(existing)) {
+        terrainLayerIdRef.current = null;
+        setTerrainLayerId(null);
+        return;
+      }
+      terrainLayerIdRef.current = id;
+      setTerrainLayerId(id);
+      const shouldFly = options?.flyTo !== false;
+      void ensureDetail(id).then((detail) => {
+        if (terrainLayerIdRef.current !== id) return;
+        if (!detail || !isTerrainCapable(detail)) {
+          terrainLayerIdRef.current = null;
+          setTerrainLayerId(null);
+          return;
+        }
+        if (shouldFly) requestFlyTo(detail, true);
+      });
+    },
+    [ensureDetail, requestFlyTo],
+  );
+
+  const setTerrainExaggeration = useCallback((value: number) => {
+    if (!Number.isFinite(value)) return;
+    setTerrainExaggerationState(Math.min(10, Math.max(1, value)));
   }, []);
 
   const orderedSummaries = useMemo(
     () => order.map((id) => summaries[id]).filter((l): l is LayerSummary => Boolean(l)),
     [order, summaries],
   );
+
+  const terrainCandidates = useMemo(
+    () => orderedSummaries.filter(isTerrainCapable),
+    [orderedSummaries],
+  );
+
+  const terrainLayer = useMemo(() => {
+    if (!terrainLayerId) return null;
+    const detail = details[terrainLayerId];
+    return detail && isTerrainCapable(detail) ? detail : null;
+  }, [terrainLayerId, details]);
 
   return {
     health,
@@ -506,6 +593,10 @@ export function useLayerWorkspace(mockMode: boolean) {
     renderParams,
     selectedId,
     selectedDetail: selectedId ? (details[selectedId] ?? null) : null,
+    terrainLayerId,
+    terrainLayer,
+    terrainCandidates,
+    terrainExaggeration,
     flyTarget,
     toasts,
     error,
@@ -525,5 +616,7 @@ export function useLayerWorkspace(mockMode: boolean) {
     retry,
     handleUploaded,
     updateRenderParams,
+    setTerrainLayer,
+    setTerrainExaggeration,
   };
 }
