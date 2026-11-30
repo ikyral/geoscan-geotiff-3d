@@ -37,20 +37,14 @@ describe("DemoTour", () => {
     render(<DemoTour layers={MOCK_LAYERS} onStep={onStep} onStop={onStop} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Демо-тур" }));
-    expect(onStep).toHaveBeenLastCalledWith(
-      expect.objectContaining({ step: TOUR_STEPS[0] }),
-    );
+    expect(onStep).toHaveBeenLastCalledWith(expect.objectContaining({ step: TOUR_STEPS[0] }));
     expect(screen.getByText(`1 из ${TOUR_STEPS.length}`)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Назад" })).toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: "Дальше" }));
-    expect(onStep).toHaveBeenLastCalledWith(
-      expect.objectContaining({ step: TOUR_STEPS[1] }),
-    );
+    expect(onStep).toHaveBeenLastCalledWith(expect.objectContaining({ step: TOUR_STEPS[1] }));
     fireEvent.click(screen.getByRole("button", { name: "Назад" }));
-    expect(onStep).toHaveBeenLastCalledWith(
-      expect.objectContaining({ step: TOUR_STEPS[0] }),
-    );
+    expect(onStep).toHaveBeenLastCalledWith(expect.objectContaining({ step: TOUR_STEPS[0] }));
 
     fireEvent.click(screen.getByRole("button", { name: "Закончить тур" }));
     expect(onStop).toHaveBeenCalled();
