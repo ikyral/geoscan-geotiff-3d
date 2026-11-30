@@ -163,6 +163,26 @@ export const MOCK_LAYERS: LayerDetail[] = [
       shift_meters: 84.1,
       warning: null,
     },
+    classification_trace: [
+      {
+        id: "palette",
+        question: "Есть встроенная палитра (ColorMap)?",
+        passed: false,
+        evidence: "палитры нет",
+      },
+      {
+        id: "rgb_uint8",
+        question: "Ровно 3 канала данных по 8 бит (обычный RGB)?",
+        passed: true,
+        evidence: "3 канала данных, uint8",
+      },
+      {
+        id: "alpha_mask",
+        question: "Есть канал прозрачности?",
+        passed: true,
+        evidence: "канал 4 служит маской: не попадает ни в данные, ни в статистику",
+      },
+    ],
   },
   {
     id: "mock-dem-luchanovo",
@@ -237,6 +257,32 @@ export const MOCK_LAYERS: LayerDetail[] = [
       nodata: -32767.0,
     },
     datum_shift: null,
+    classification_trace: [
+      {
+        id: "palette",
+        question: "Есть встроенная палитра (ColorMap)?",
+        passed: false,
+        evidence: "палитры нет",
+      },
+      {
+        id: "rgb_uint8",
+        question: "Ровно 3 канала данных по 8 бит (обычный RGB)?",
+        passed: false,
+        evidence: "1 канал данных, float32",
+      },
+      {
+        id: "single_band",
+        question: "Один канал данных?",
+        passed: true,
+        evidence: "1 канал данных, float32",
+      },
+      {
+        id: "elevation_signal",
+        question: "Есть признаки модели высот?",
+        passed: true,
+        evidence: "float32, nodata = -32767: так помечают пустоты в DEM",
+      },
+    ],
   },
   {
     id: "mock-thermal-gray",
@@ -311,6 +357,44 @@ export const MOCK_LAYERS: LayerDetail[] = [
       nodata: null,
     },
     datum_shift: null,
+    classification_trace: [
+      {
+        id: "palette",
+        question: "Есть встроенная палитра (ColorMap)?",
+        passed: false,
+        evidence: "палитры нет",
+      },
+      {
+        id: "rgb_uint8",
+        question: "Ровно 3 канала данных по 8 бит (обычный RGB)?",
+        passed: false,
+        evidence: "1 канал данных, uint16",
+      },
+      {
+        id: "single_band",
+        question: "Один канал данных?",
+        passed: true,
+        evidence: "1 канал данных, uint16",
+      },
+      {
+        id: "elevation_signal",
+        question: "Есть признаки модели высот?",
+        passed: false,
+        evidence: "uint16, ни nodata, ни CRS, ни имя не указывают на высоты",
+      },
+      {
+        id: "thermal_signal",
+        question: "Похоже на снимок тепловизора?",
+        passed: true,
+        evidence: "в имени есть «Therm»",
+      },
+      {
+        id: "alpha_mask",
+        question: "Есть канал прозрачности?",
+        passed: true,
+        evidence: "канал 2 служит маской: не попадает ни в данные, ни в статистику",
+      },
+    ],
   },
   {
     id: "mock-landcover-classes",
@@ -410,6 +494,20 @@ export const MOCK_LAYERS: LayerDetail[] = [
       nodata: 0,
     },
     datum_shift: null,
+    classification_trace: [
+      {
+        id: "palette",
+        question: "Есть встроенная палитра (ColorMap)?",
+        passed: false,
+        evidence: "палитры нет",
+      },
+      {
+        id: "discrete_values",
+        question: "Один целочисленный канал с 2–32 значениями (классы)?",
+        passed: true,
+        evidence: "4 разных значения в выборке",
+      },
+    ],
   },
   {
     id: "mock-micasense-rededge",
@@ -577,6 +675,45 @@ export const MOCK_LAYERS: LayerDetail[] = [
       nodata: null,
     },
     datum_shift: null,
+    classification_trace: [
+      {
+        id: "palette",
+        question: "Есть встроенная палитра (ColorMap)?",
+        passed: false,
+        evidence: "палитры нет",
+      },
+      {
+        id: "rgb_uint8",
+        question: "Ровно 3 канала данных по 8 бит (обычный RGB)?",
+        passed: false,
+        evidence: "5 каналов данных, uint16",
+      },
+      {
+        id: "single_band",
+        question: "Один канал данных?",
+        passed: false,
+        evidence: "5 каналов данных, uint16",
+      },
+      {
+        id: "multispectral",
+        question: "Больше 3 каналов или 3 канала глубже 8 бит?",
+        passed: true,
+        evidence: "5 каналов данных, uint16: каналы задают спектр, а не цвет",
+      },
+      {
+        id: "nir_rededge",
+        question: "Какой канал NIR, а какой RedEdge?",
+        passed: true,
+        evidence:
+          "NIR = канал 5, RedEdge = канал 4: у растительности (5 % пикселей с наибольшим отношением к Red) канал 5 ярче канала 4 в 100% случаев",
+      },
+      {
+        id: "alpha_mask",
+        question: "Есть канал прозрачности?",
+        passed: true,
+        evidence: "канал 6 служит маской: не попадает ни в данные, ни в статистику",
+      },
+    ],
   },
   {
     id: "mock-dem-magadan",
@@ -596,7 +733,7 @@ export const MOCK_LAYERS: LayerDetail[] = [
     dtype: "float32",
     crs_name: "msk_Natalkinskaya",
     file_size_bytes: 5428209,
-    processing_time_ms: 99.82,
+    processing_time_ms: 87.58,
     created_at: "2026-11-30T10:04:00Z",
     tile_url_template: "/tiles/mock-dem-magadan/{z}/{x}/{y}.png",
     preview_url: "/api/layers/mock-dem-magadan/preview.png",
@@ -658,6 +795,32 @@ export const MOCK_LAYERS: LayerDetail[] = [
       warning:
         "В файле нет параметров сдвига датума (TOWGS84). Применены стандартные параметры Pulkovo 1942; для местной системы координат их стоит уточнить.",
     },
+    classification_trace: [
+      {
+        id: "palette",
+        question: "Есть встроенная палитра (ColorMap)?",
+        passed: false,
+        evidence: "палитры нет",
+      },
+      {
+        id: "rgb_uint8",
+        question: "Ровно 3 канала данных по 8 бит (обычный RGB)?",
+        passed: false,
+        evidence: "1 канал данных, float32",
+      },
+      {
+        id: "single_band",
+        question: "Один канал данных?",
+        passed: true,
+        evidence: "1 канал данных, float32",
+      },
+      {
+        id: "elevation_signal",
+        question: "Есть признаки модели высот?",
+        passed: true,
+        evidence: "float32, nodata = -32767: так помечают пустоты в DEM",
+      },
+    ],
   },
   {
     id: "mock-cir-forest",
@@ -677,7 +840,7 @@ export const MOCK_LAYERS: LayerDetail[] = [
     dtype: "uint16",
     crs_name: "WGS 84",
     file_size_bytes: 35294158,
-    processing_time_ms: 195.22,
+    processing_time_ms: 218.44,
     created_at: "2026-11-30T10:05:00Z",
     tile_url_template: "/tiles/mock-cir-forest/{z}/{x}/{y}.png",
     preview_url: "/api/layers/mock-cir-forest/preview.png",
@@ -807,6 +970,38 @@ export const MOCK_LAYERS: LayerDetail[] = [
       nodata: null,
     },
     datum_shift: null,
+    classification_trace: [
+      {
+        id: "palette",
+        question: "Есть встроенная палитра (ColorMap)?",
+        passed: false,
+        evidence: "палитры нет",
+      },
+      {
+        id: "rgb_uint8",
+        question: "Ровно 3 канала данных по 8 бит (обычный RGB)?",
+        passed: false,
+        evidence: "3 канала данных, uint16",
+      },
+      {
+        id: "single_band",
+        question: "Один канал данных?",
+        passed: false,
+        evidence: "3 канала данных, uint16",
+      },
+      {
+        id: "multispectral",
+        question: "Больше 3 каналов или 3 канала глубже 8 бит?",
+        passed: true,
+        evidence: "3 канала данных, uint16: каналы задают спектр, а не цвет",
+      },
+      {
+        id: "alpha_mask",
+        question: "Есть канал прозрачности?",
+        passed: true,
+        evidence: "канал 4 служит маской: не попадает ни в данные, ни в статистику",
+      },
+    ],
   },
   {
     id: "mock-sequoia",
@@ -826,7 +1021,7 @@ export const MOCK_LAYERS: LayerDetail[] = [
     dtype: "uint16",
     crs_name: "WGS 84 / UTM zone 12N",
     file_size_bytes: 41102598,
-    processing_time_ms: 465.78,
+    processing_time_ms: 442.18,
     created_at: "2026-11-30T10:06:00Z",
     tile_url_template: "/tiles/mock-sequoia/{z}/{x}/{y}.png",
     preview_url: "/api/layers/mock-sequoia/preview.png",
@@ -994,6 +1189,32 @@ export const MOCK_LAYERS: LayerDetail[] = [
       nodata: 0.0,
     },
     datum_shift: null,
+    classification_trace: [
+      {
+        id: "palette",
+        question: "Есть встроенная палитра (ColorMap)?",
+        passed: false,
+        evidence: "палитры нет",
+      },
+      {
+        id: "rgb_uint8",
+        question: "Ровно 3 канала данных по 8 бит (обычный RGB)?",
+        passed: false,
+        evidence: "4 канала данных, uint16",
+      },
+      {
+        id: "single_band",
+        question: "Один канал данных?",
+        passed: false,
+        evidence: "4 канала данных, uint16",
+      },
+      {
+        id: "multispectral",
+        question: "Больше 3 каналов или 3 канала глубже 8 бит?",
+        passed: true,
+        evidence: "4 канала данных, uint16: каналы задают спектр, а не цвет",
+      },
+    ],
   },
   {
     id: "mock-rgb-3bands",
@@ -1013,7 +1234,7 @@ export const MOCK_LAYERS: LayerDetail[] = [
     dtype: "uint8",
     crs_name: "WGS 84 / UTM zone 12N",
     file_size_bytes: 583716358,
-    processing_time_ms: 196.38,
+    processing_time_ms: 220.65,
     created_at: "2026-11-30T10:07:00Z",
     tile_url_template: "/tiles/mock-rgb-3bands/{z}/{x}/{y}.png",
     preview_url: "/api/layers/mock-rgb-3bands/preview.png",
@@ -1119,6 +1340,26 @@ export const MOCK_LAYERS: LayerDetail[] = [
       nodata: null,
     },
     datum_shift: null,
+    classification_trace: [
+      {
+        id: "palette",
+        question: "Есть встроенная палитра (ColorMap)?",
+        passed: false,
+        evidence: "палитры нет",
+      },
+      {
+        id: "rgb_uint8",
+        question: "Ровно 3 канала данных по 8 бит (обычный RGB)?",
+        passed: true,
+        evidence: "3 канала данных, uint8",
+      },
+      {
+        id: "alpha_mask",
+        question: "Есть канал прозрачности?",
+        passed: true,
+        evidence: "канал 4 служит маской: не попадает ни в данные, ни в статистику",
+      },
+    ],
   },
   {
     id: "mock-dem-mongolia",
@@ -1138,7 +1379,7 @@ export const MOCK_LAYERS: LayerDetail[] = [
     dtype: "float32",
     crs_name: "WGS 84",
     file_size_bytes: 209633449,
-    processing_time_ms: 187.41,
+    processing_time_ms: 203.17,
     created_at: "2026-11-30T10:08:00Z",
     tile_url_template: "/tiles/mock-dem-mongolia/{z}/{x}/{y}.png",
     preview_url: "/api/layers/mock-dem-mongolia/preview.png",
@@ -1203,6 +1444,32 @@ export const MOCK_LAYERS: LayerDetail[] = [
       nodata: -32767.0,
     },
     datum_shift: null,
+    classification_trace: [
+      {
+        id: "palette",
+        question: "Есть встроенная палитра (ColorMap)?",
+        passed: false,
+        evidence: "палитры нет",
+      },
+      {
+        id: "rgb_uint8",
+        question: "Ровно 3 канала данных по 8 бит (обычный RGB)?",
+        passed: false,
+        evidence: "1 канал данных, float32",
+      },
+      {
+        id: "single_band",
+        question: "Один канал данных?",
+        passed: true,
+        evidence: "1 канал данных, float32",
+      },
+      {
+        id: "elevation_signal",
+        question: "Есть признаки модели высот?",
+        passed: true,
+        evidence: "float32, nodata = -32767: так помечают пустоты в DEM",
+      },
+    ],
   },
   {
     id: "mock-dem-111",
@@ -1222,7 +1489,7 @@ export const MOCK_LAYERS: LayerDetail[] = [
     dtype: "float32",
     crs_name: "WGS 84",
     file_size_bytes: 25829759,
-    processing_time_ms: 282.69,
+    processing_time_ms: 247.33,
     created_at: "2026-11-30T10:09:00Z",
     tile_url_template: "/tiles/mock-dem-111/{z}/{x}/{y}.png",
     preview_url: "/api/layers/mock-dem-111/preview.png",
@@ -1286,5 +1553,31 @@ export const MOCK_LAYERS: LayerDetail[] = [
       nodata: -32767.0,
     },
     datum_shift: null,
+    classification_trace: [
+      {
+        id: "palette",
+        question: "Есть встроенная палитра (ColorMap)?",
+        passed: false,
+        evidence: "палитры нет",
+      },
+      {
+        id: "rgb_uint8",
+        question: "Ровно 3 канала данных по 8 бит (обычный RGB)?",
+        passed: false,
+        evidence: "1 канал данных, float32",
+      },
+      {
+        id: "single_band",
+        question: "Один канал данных?",
+        passed: true,
+        evidence: "1 канал данных, float32",
+      },
+      {
+        id: "elevation_signal",
+        question: "Есть признаки модели высот?",
+        passed: true,
+        evidence: "float32, nodata = -32767: так помечают пустоты в DEM",
+      },
+    ],
   },
 ];

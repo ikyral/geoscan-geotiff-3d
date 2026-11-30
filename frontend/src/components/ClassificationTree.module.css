@@ -1,0 +1,190 @@
+.facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--step--1);
+}
+
+.facts li {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.factLabel {
+  color: var(--ink-faint);
+}
+
+.factValue {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* The decision path is a line with stations: filled for "yes", hollow for "no". */
+.path {
+  --rail-x: 6px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+  padding-left: 24px;
+  font-size: var(--step--1);
+}
+
+.path::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  bottom: 12px;
+  left: var(--rail-x);
+  width: 2px;
+  background: var(--rule-strong);
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.station {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+}
+
+.station::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: calc(var(--rail-x) - 24px - 4px);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+
+.stepNo::before {
+  border: 2px solid var(--rule-strong);
+  background: var(--paper);
+}
+
+.stepYes::before {
+  background: var(--accent);
+}
+
+.question {
+  color: var(--ink-soft);
+}
+
+.stepYes .question {
+  color: var(--ink);
+}
+
+.answer {
+  font-weight: 600;
+}
+
+.stepYes .answer {
+  color: var(--accent-ink);
+}
+
+.evidence {
+  color: var(--ink-faint);
+  overflow-wrap: anywhere;
+}
+
+.verdict {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--step-1);
+  font-weight: 600;
+}
+
+/* The terminus is larger than the stations: this is where the line arrives. */
+.verdict::before {
+  top: 5px;
+  left: calc(var(--rail-x) - 24px - 6px);
+  width: 14px;
+  height: 14px;
+  background: var(--accent);
+  box-shadow:
+    0 0 0 3px var(--paper),
+    0 0 0 4px var(--accent);
+}
+
+.verdictTier {
+  color: var(--ink-faint);
+  font-size: var(--step--1);
+  font-weight: 400;
+}
+
+.extras {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--rule);
+  list-style: none;
+  font-size: var(--step--1);
+}
+
+/* Three rows, one per tier: the tier name sits in the left gutter of its first kind. */
+.scale {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  margin: 4px 0 0;
+  padding: 0 0 0 64px;
+  list-style: none;
+  font-size: var(--step--1);
+  line-height: 1.25;
+}
+
+.kind {
+  position: relative;
+  padding: 6px 8px;
+  background: var(--sheet);
+  color: var(--ink-soft);
+  hyphens: auto;
+}
+
+.kind[data-tier="simple"] {
+  grid-row: 1;
+}
+
+.kind[data-tier="medium"] {
+  grid-row: 2;
+}
+
+.kind[data-tier="complex"] {
+  grid-row: 3;
+}
+
+.tierName {
+  position: absolute;
+  top: 6px;
+  left: -64px;
+  color: var(--ink-faint);
+  font-weight: 400;
+}
+
+.kindCurrent {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}

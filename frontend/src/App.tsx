@@ -3,6 +3,7 @@ import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode
 import { apiClient } from "./api/client";
 import styles from "./App.module.css";
 import ui from "./components/ui.module.css";
+import { ClassificationTree } from "./components/ClassificationTree";
 import { CrsPanel } from "./components/CrsPanel";
 import type { GlobeLayerState, GlobeOutline } from "./components/GlobeViewer";
 import { LayerCatalog } from "./components/LayerCatalog";
@@ -242,6 +243,7 @@ export function App() {
               </h2>
               <p className={styles.inspectorPath}>{selected.relative_path}</p>
             </header>
+            {selected.status === "ready" && <ClassificationTree detail={selected} />}
             {selected.status === "ready" ? (
               <StyleControls
                 key={selected.id}
