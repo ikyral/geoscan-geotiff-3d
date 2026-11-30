@@ -20,13 +20,41 @@ export class ApiError extends Error {
 
 export type UploadProgressHandler = (fraction: number) => void;
 
+export const OFFLINE_MESSAGE = "Нет связи с сервером";
+const UPLOAD_CANCELLED = "Загрузка отменена";
+
+/**
+ * The backend cannot be used: network failure, or any 5xx. A proxy in front of a stopped
+ * backend answers 502 (nginx) or a bare 500 (Vite dev server), not a network error.
+ */
+export function isOfflineError(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 0 || err.status >= 500);
+}
+
+const CYRILLIC = /[А-яЁё]/;
+
+/**
+ * Text for an error banner. The backend writes its details in English and HTTP codes mean
+ * nothing to a user: Russian messages are kept, the rest becomes `fallback` with the code.
+ */
+export function describeError(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    if (err.status === 0 || CYRILLIC.test(err.message)) return err.message;
+    if (err.status >= 500) {
+      return `Сервер временно недоступен (ошибка ${err.status}). Повторите чуть позже.`;
+    }
+    return `${fallback} (ошибка ${err.status})`;
+  }
+  return err instanceof Error && CYRILLIC.test(err.message) ? err.message : fallback;
+}
+
 /** Mock conversion pipeline: every detail poll advances an uploaded layer one step. */
 const MOCK_PIPELINE: Array<Pick<LayerSummary, "status" | "progress" | "status_message">> = [
   { status: "queued", progress: 0, status_message: "Ожидает анализа" },
-  { status: "scanning", progress: 15, status_message: "Чтение заголовка и overview-статистики" },
-  { status: "converting", progress: 45, status_message: "Конвертация в COG (DEFLATE)" },
-  { status: "converting", progress: 80, status_message: "Построение overviews" },
-  { status: "ready", progress: 100, status_message: "COG conversion complete" },
+  { status: "scanning", progress: 15, status_message: "Чтение заголовка и статистики" },
+  { status: "converting", progress: 45, status_message: "Конвертация в COG" },
+  { status: "converting", progress: 80, status_message: "Построение уменьшенных копий" },
+  { status: "ready", progress: 100, status_message: "Обработка завершена" },
 ];
 
 function extractDetail(body: unknown): string | null {
@@ -64,7 +92,13 @@ export class ApiClient {
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`, init);
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}${path}`, init);
+    } catch {
+      // fetch rejects only on network failures, with an English browser message.
+      throw new ApiError(0, OFFLINE_MESSAGE);
+    }
     if (!response.ok) {
       let message = `HTTP ${response.status}`;
       try {
@@ -77,7 +111,18 @@ export class ApiClient {
     if (response.status === 204) {
       return undefined as T;
     }
-    return (await response.json()) as T;
+    try {
+      return (await response.json()) as T;
+    } catch {
+      // An HTML page instead of JSON: the proxy answered with index.html, not the backend.
+      throw new ApiError(response.status, "Сервер вернул некорректный ответ");
+    }
+  }
+
+  private findMockLayer(layerId: string): LayerDetail {
+    const found = this.mockStore.find((item) => item.id === layerId);
+    if (!found) throw new ApiError(404, "Слой не найден.");
+    return found;
   }
 
   private advanceMockPipeline(layer: LayerDetail): void {
@@ -121,18 +166,22 @@ export class ApiClient {
 
   async getLayerDetail(layerId: string): Promise<LayerDetail> {
     if (this.mockMode) {
-      const found = this.mockStore.find((item) => item.id === layerId);
-      if (!found) {
-        throw new ApiError(404, "Layer not found.");
-      }
+      const found = this.findMockLayer(layerId);
       this.advanceMockPipeline(found);
       return structuredClone(found);
     }
     return this.request<LayerDetail>(`/api/layers/${encodeURIComponent(layerId)}`);
   }
 
-  /** Upload GeoTIFF files; `onProgress` receives the fraction of request bytes sent (`0..1`). */
-  async uploadLayers(files: File[], onProgress?: UploadProgressHandler): Promise<UploadResponse> {
+  /**
+   * Upload GeoTIFF files; `onProgress` receives the fraction of request bytes sent (`0..1`).
+   * Aborting `signal` cancels the transfer.
+   */
+  async uploadLayers(
+    files: File[],
+    onProgress?: UploadProgressHandler,
+    signal?: AbortSignal,
+  ): Promise<UploadResponse> {
     if (this.mockMode) {
       onProgress?.(0.5);
       const added: LayerSummary[] = files.map((file, idx) => {
@@ -179,8 +228,13 @@ export class ApiClient {
         }
         reject(new ApiError(xhr.status, extractDetail(body) ?? `HTTP ${xhr.status}`));
       };
-      xhr.onerror = () => reject(new ApiError(0, "Сетевая ошибка: загрузка прервана"));
-      xhr.onabort = () => reject(new ApiError(0, "Загрузка отменена"));
+      xhr.onerror = () => reject(new ApiError(0, `${OFFLINE_MESSAGE}: загрузка прервана`));
+      xhr.onabort = () => reject(new ApiError(0, UPLOAD_CANCELLED));
+      if (signal?.aborted) {
+        reject(new ApiError(0, UPLOAD_CANCELLED));
+        return;
+      }
+      signal?.addEventListener("abort", () => xhr.abort(), { once: true });
       xhr.send(form);
     });
   }
@@ -194,10 +248,9 @@ export class ApiClient {
 
   async deleteLayer(layerId: string): Promise<void> {
     if (this.mockMode) {
-      const target = this.mockStore.find((l) => l.id === layerId);
-      if (!target) throw new ApiError(404, "Layer not found.");
+      const target = this.findMockLayer(layerId);
       if (target.source === "preloaded") {
-        throw new ApiError(403, "Preloaded layers cannot be deleted.");
+        throw new ApiError(403, "Слои из папки удалить нельзя.");
       }
       this.mockStore = this.mockStore.filter((l) => l.id !== layerId);
       this.mockPipelineStep.delete(layerId);
@@ -213,10 +266,10 @@ export class ApiClient {
     lon: number,
     lat: number,
     expression?: string,
+    signal?: AbortSignal,
   ): Promise<PointQueryResponse> {
     if (this.mockMode) {
-      const layer = this.mockStore.find((item) => item.id === layerId);
-      if (!layer) throw new ApiError(404, "Layer not found.");
+      const layer = this.findMockLayer(layerId);
       const frac = (band: number) => Math.abs(Math.sin(lon * 997 + lat * 613 + band));
       const bandValues: Record<string, number | null> = {};
       for (const band of layer.data_bands) {
@@ -242,6 +295,7 @@ export class ApiClient {
     if (expression) qs.set("expression", expression);
     return this.request<PointQueryResponse>(
       `/api/layers/${encodeURIComponent(layerId)}/point?${qs.toString()}`,
+      { signal },
     );
   }
 }

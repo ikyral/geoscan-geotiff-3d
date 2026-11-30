@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { apiClient } from "../api/client";
+import { ApiError, apiClient, describeError, isOfflineError } from "../api/client";
+import type { FlyTarget } from "../components/GlobeViewer";
 import {
   DEFAULT_VIEW_STATE,
   type LayerViewState,
@@ -16,10 +17,16 @@ import type {
 import { PENDING_STATUSES } from "../utils/format";
 
 export const POLL_INTERVAL_MS = 1500;
+export const RECONNECT_INTERVAL_MS = 5000;
 
-function errorMessage(err: unknown, fallback: string): string {
-  return err instanceof Error ? err.message : fallback;
+export interface Toast {
+  id: number;
+  text: string;
 }
+
+const OFFLINE_HINT =
+  "Сервер не отвечает. Проверьте, что бэкенд запущен: переподключение произойдёт само. " +
+  "Без сервера можно посмотреть демо-данные (переключатель внизу панели).";
 
 function omit<T>(record: Record<string, T>, key: string): Record<string, T> {
   const next = { ...record };
@@ -27,11 +34,26 @@ function omit<T>(record: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
-/** New ids go on top of the stack, known ids keep their order, vanished ids are dropped. */
+const SHOWN: LayerViewState = { visible: true, opacity: 1 };
+
+/** A hidden tab does not need fresh progress: skip timer ticks until the user comes back. */
+function tabHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+/** New ids go on top of the stack, known ids keep their order. */
+function prependNew(prev: string[], ids: string[]): string[] {
+  return [...ids.filter((id) => !prev.includes(id)), ...prev];
+}
+
+/** Like `prependNew`, but ids that vanished from the list are dropped. */
 function mergeOrder(prev: string[], list: LayerSummary[]): string[] {
-  const ids = new Set(list.map((l) => l.id));
-  const fresh = list.map((l) => l.id).filter((id) => !prev.includes(id));
-  return [...fresh, ...prev.filter((id) => ids.has(id))];
+  const ids = list.map((l) => l.id);
+  const listed = new Set(ids);
+  return prependNew(
+    prev.filter((id) => listed.has(id)),
+    ids,
+  );
 }
 
 export function useLayerWorkspace(mockMode: boolean) {
@@ -44,95 +66,243 @@ export function useLayerWorkspace(mockMode: boolean) {
   const [renderParams, setRenderParams] = useState<Record<string, RenderParams>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  /** False until the first list arrives after a start or an API mode switch. */
+  const [listLoaded, setListLoaded] = useState(false);
+  const [deletingIds, setDeletingIds] = useState<string[]>([]);
   const [rescanning, setRescanning] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [flyTarget, setFlyTarget] = useState<FlyTarget | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
 
   const summariesRef = useRef(summaries);
   const autoShowRef = useRef<Set<string>>(new Set());
+  /** Layers whose render params came from a ready detail and may now hold user edits. */
+  const seededRef = useRef<Set<string>>(new Set());
+  const presetsRef = useRef<PresetsResponse | null>(null);
+  const presetsLoadingRef = useRef(false);
+  const detailRequestsRef = useRef<Map<string, Promise<LayerDetail | null>>>(new Map());
+  const toastSeqRef = useRef(0);
+  const offlineRef = useRef(false);
+  /** The first ready layer is shown once per API mode, even if the server comes up late. */
+  const initialPickDoneRef = useRef(false);
 
   useEffect(() => {
     summariesRef.current = summaries;
   });
 
+  const pushToast = useCallback((text: string) => {
+    const id = ++toastSeqRef.current;
+    setToasts((prev) => [...prev, { id, text }]);
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((toast) => toast.id !== id));
+  }, []);
+
+  /** Merge `patch` into the layer's view state; a layer seen for the first time starts hidden. */
+  const patchView = useCallback((id: string, patch: Partial<LayerViewState>) => {
+    setViewState((prev) => ({ ...prev, [id]: { ...(prev[id] ?? DEFAULT_VIEW_STATE), ...patch } }));
+  }, []);
+
+  const requestFlyTo = useCallback((layer: LayerDetail) => {
+    setFlyTarget((prev) => ({ layer, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
+
   const storeDetail = useCallback((detail: LayerDetail) => {
     setDetails((prev) => ({ ...prev, [detail.id]: detail }));
     setSummaries((prev) => ({ ...prev, [detail.id]: detail }));
+    // Defaults of a layer that is still processing are provisional (kind and statistics are not
+    // known yet): replace them until the first ready detail, then keep the user's edits.
+    const keep = seededRef.current.has(detail.id);
+    if (detail.status === "ready") seededRef.current.add(detail.id);
     setRenderParams((prev) =>
-      prev[detail.id] ? prev : { ...prev, [detail.id]: detail.default_render_params },
+      keep && prev[detail.id] ? prev : { ...prev, [detail.id]: detail.default_render_params },
     );
   }, []);
 
   const fetchDetail = useCallback(
-    async (id: string): Promise<LayerDetail | null> => {
-      try {
-        const detail = await apiClient.getLayerDetail(id);
-        storeDetail(detail);
-        return detail;
-      } catch (err) {
-        setError(errorMessage(err, "Ошибка загрузки деталей слоя"));
-        return null;
-      }
+    (id: string): Promise<LayerDetail | null> => {
+      // Select + show + the refetch effect may ask for the same layer at once: one request.
+      const running = detailRequestsRef.current.get(id);
+      if (running) return running;
+      const mode = apiClient.isMockMode;
+      const request = (async () => {
+        try {
+          const detail = await apiClient.getLayerDetail(id);
+          // The API mode was switched while the request was in flight: the answer is stale.
+          if (apiClient.isMockMode !== mode) return null;
+          storeDetail(detail);
+          return detail;
+        } catch (err) {
+          if (apiClient.isMockMode === mode) {
+            setError(describeError(err, "Ошибка загрузки деталей слоя"));
+          }
+          return null;
+        }
+      })();
+      detailRequestsRef.current.set(id, request);
+      // `request` never rejects: failures are reported above and resolve to null.
+      void request.finally(() => {
+        if (detailRequestsRef.current.get(id) === request) detailRequestsRef.current.delete(id);
+      });
+      return request;
     },
     [storeDetail],
   );
 
-  const applyList = useCallback((list: LayerSummary[]) => {
-    setSummaries(Object.fromEntries(list.map((l) => [l.id, l])));
-    setOrder((prev) => mergeOrder(prev, list));
-    setDetails((prev) => {
-      const next: Record<string, LayerDetail> = {};
-      for (const l of list) {
-        // Drop cached details whose status changed, they will be refetched on demand.
-        if (prev[l.id] && prev[l.id].status === l.status) next[l.id] = prev[l.id];
-      }
-      return next;
-    });
+  /** A freshly uploaded layer finished processing: show it, select it and fly there. */
+  const revealUploaded = useCallback(
+    (detail: LayerDetail) => {
+      autoShowRef.current.delete(detail.id);
+      patchView(detail.id, SHOWN);
+      setSelectedId(detail.id);
+      requestFlyTo(detail);
+      pushToast(`Слой «${detail.name}» готов и показан на глобусе`);
+    },
+    [patchView, requestFlyTo, pushToast],
+  );
+
+  const loadPresets = useCallback(async () => {
+    if (presetsRef.current || presetsLoadingRef.current) return;
+    presetsLoadingRef.current = true;
+    const mode = apiClient.isMockMode;
+    try {
+      const presets = await apiClient.getPresets();
+      if (apiClient.isMockMode !== mode) return;
+      presetsRef.current = presets;
+      setPresets(presets);
+    } catch {
+      // Retried after the next successful list refresh.
+    } finally {
+      presetsLoadingRef.current = false;
+    }
   }, []);
 
+  const applyList = useCallback(
+    (list: LayerSummary[]) => {
+      for (const l of list) {
+        if (!autoShowRef.current.has(l.id)) continue;
+        if (l.status === "error") autoShowRef.current.delete(l.id);
+        // The list saw the upload finish before the poll did: reveal it from here.
+        if (l.status === "ready") {
+          autoShowRef.current.delete(l.id);
+          void fetchDetail(l.id).then((detail) => detail && revealUploaded(detail));
+        }
+      }
+      setListLoaded(true);
+      setSummaries(Object.fromEntries(list.map((l) => [l.id, l])));
+      setOrder((prev) => mergeOrder(prev, list));
+      setDetails((prev) => {
+        const next: Record<string, LayerDetail> = {};
+        for (const l of list) {
+          // Drop cached details whose status changed, they will be refetched on demand.
+          if (prev[l.id] && prev[l.id].status === l.status) next[l.id] = prev[l.id];
+        }
+        return next;
+      });
+    },
+    [fetchDetail, revealUploaded],
+  );
+
   const refreshList = useCallback(async () => {
+    const mode = apiClient.isMockMode;
     try {
       const [h, list] = await Promise.all([apiClient.getHealth(), apiClient.listLayers()]);
+      if (apiClient.isMockMode !== mode) return null;
       setHealth(h);
+      // Back online: the "no connection" banner is no longer true.
+      if (offlineRef.current) setError(null);
+      offlineRef.current = false;
+      setOffline(false);
       applyList(list);
+      void loadPresets();
       return list;
     } catch (err) {
+      if (apiClient.isMockMode !== mode) return null;
       setHealth(null);
-      setError(errorMessage(err, "Не удалось подключиться к API"));
+      if (isOfflineError(err)) {
+        // Show the banner once per outage: a dismissed banner must not return on every retry.
+        if (!offlineRef.current) setError(OFFLINE_HINT);
+        offlineRef.current = true;
+        setOffline(true);
+      } else {
+        setError(describeError(err, "Не удалось подключиться к API"));
+        // Not an outage, so no reconnect loop: show the banner instead of an endless skeleton.
+        setListLoaded(true);
+      }
       return null;
     }
-  }, [applyList]);
+  }, [applyList, loadPresets]);
+
+  const pickInitialLayer = useCallback(
+    async (list: LayerSummary[]) => {
+      if (initialPickDoneRef.current) return;
+      const first = list.find((l) => l.status === "ready");
+      if (!first) return;
+      initialPickDoneRef.current = true;
+      setSelectedId(first.id);
+      patchView(first.id, SHOWN);
+      // The camera starts over the whole planet: a few hundred meters of raster are invisible.
+      const detail = await fetchDetail(first.id);
+      if (detail) requestFlyTo(detail);
+    },
+    [patchView, fetchDetail, requestFlyTo],
+  );
+
+  /** "Повторить" in the error banner and in the empty catalog: reload instead of waiting. */
+  const retry = useCallback(async () => {
+    const list = await refreshList();
+    if (list) void pickInitialLayer(list);
+  }, [refreshList, pickInitialLayer]);
 
   // Full reload on start and whenever the API mode switches.
   useEffect(() => {
-    let cancelled = false;
+    setHealth(null);
+    setPresets(null);
+    presetsRef.current = null;
+    // A request of the previous mode may hang for minutes: it must not block the new one.
+    presetsLoadingRef.current = false;
+    detailRequestsRef.current.clear();
     setError(null);
-    setNotice(null);
+    setListLoaded(false);
+    setDeletingIds([]);
     setSummaries({});
     setDetails({});
     setOrder([]);
     setViewState({});
     setRenderParams({});
     setSelectedId(null);
+    setOffline(false);
+    offlineRef.current = false;
     autoShowRef.current.clear();
+    seededRef.current.clear();
+    initialPickDoneRef.current = false;
 
-    void apiClient
-      .getPresets()
-      .then((p) => !cancelled && setPresets(p))
-      .catch(() => !cancelled && setPresets(null));
-
-    void refreshList().then(async (list) => {
-      if (cancelled || !list) return;
-      const first = list.find((l) => l.status === "ready");
-      if (!first) return;
-      setSelectedId(first.id);
-      setViewState({ [first.id]: { visible: true, opacity: 1 } });
-      await fetchDetail(first.id);
+    let cancelled = false;
+    void refreshList().then((list) => {
+      if (!cancelled && list) void pickInitialLayer(list);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [mockMode, refreshList, fetchDetail]);
+  }, [mockMode, refreshList, pickInitialLayer]);
+
+  // While the server is unreachable, quietly retry so the user does not have to reload the page.
+  useEffect(() => {
+    if (!offline) return;
+    let inFlight = false;
+    const timer = window.setInterval(async () => {
+      if (inFlight || tabHidden()) return;
+      inFlight = true;
+      try {
+        await retry();
+      } finally {
+        inFlight = false;
+      }
+    }, RECONNECT_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [offline, retry]);
 
   const hasPending = Object.values(summaries).some((l) => PENDING_STATUSES.has(l.status));
 
@@ -141,31 +311,52 @@ export function useLayerWorkspace(mockMode: boolean) {
     if (!hasPending) return;
     let inFlight = false;
     const timer = window.setInterval(async () => {
-      if (inFlight) return;
+      if (inFlight || tabHidden()) return;
       inFlight = true;
       try {
+        const mode = apiClient.isMockMode;
         const pending = Object.values(summariesRef.current).filter((l) =>
           PENDING_STATUSES.has(l.status),
         );
         const results = await Promise.allSettled(
           pending.map((l) => apiClient.getLayerDetail(l.id)),
         );
+        if (apiClient.isMockMode !== mode) return;
+        // A vanished layer (404) or a finished conversion needs a fresh list and health.
+        let needsRefresh = false;
         for (const result of results) {
-          if (result.status !== "fulfilled") continue;
+          if (result.status !== "fulfilled") {
+            // A vanished layer, or a server that went down: the list refresh sorts it out and
+            // switches to offline mode with a banner when needed.
+            const reason: unknown = result.reason;
+            if (isOfflineError(reason) || (reason instanceof ApiError && reason.status === 404)) {
+              needsRefresh = true;
+            }
+            continue;
+          }
           const detail = result.value;
           storeDetail(detail);
+          if (!PENDING_STATUSES.has(detail.status)) needsRefresh = true;
           if (detail.status === "ready" && autoShowRef.current.has(detail.id)) {
-            autoShowRef.current.delete(detail.id);
-            setViewState((prev) => ({ ...prev, [detail.id]: { visible: true, opacity: 1 } }));
-            setSelectedId(detail.id);
+            revealUploaded(detail);
           }
         }
+        if (needsRefresh) await refreshList();
       } finally {
         inFlight = false;
       }
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [hasPending, storeDetail]);
+  }, [hasPending, storeDetail, refreshList, revealUploaded]);
+
+  // The list may report a layer ready before the poll does, and applyList then drops its stale
+  // detail: refetch it for layers on screen, otherwise they stay blank until the next click.
+  useEffect(() => {
+    for (const id of order) {
+      const wanted = id === selectedId || viewState[id]?.visible;
+      if (wanted && summaries[id]?.status === "ready" && !details[id]) void fetchDetail(id);
+    }
+  }, [order, summaries, details, selectedId, viewState, fetchDetail]);
 
   const ensureDetail = useCallback(
     (id: string) => {
@@ -188,15 +379,16 @@ export function useLayerWorkspace(mockMode: boolean) {
 
   const toggleVisible = useCallback(
     (id: string, visible: boolean) => {
-      setViewState((prev) => ({ ...prev, [id]: { ...(prev[id] ?? DEFAULT_VIEW_STATE), visible } }));
+      patchView(id, { visible });
       if (visible) void ensureDetail(id);
     },
-    [ensureDetail],
+    [patchView, ensureDetail],
   );
 
-  const setOpacity = useCallback((id: string, opacity: number) => {
-    setViewState((prev) => ({ ...prev, [id]: { ...(prev[id] ?? DEFAULT_VIEW_STATE), opacity } }));
-  }, []);
+  const setOpacity = useCallback(
+    (id: string, opacity: number) => patchView(id, { opacity }),
+    [patchView],
+  );
 
   const moveLayer = useCallback((id: string, direction: MoveDirection) => {
     setOrder((prev) => {
@@ -209,35 +401,42 @@ export function useLayerWorkspace(mockMode: boolean) {
     });
   }, []);
 
-  const [flyTarget, setFlyTarget] = useState<{ layer: LayerDetail; seq: number } | null>(null);
-
   const flyTo = useCallback(
     async (id: string) => {
       const detail = await ensureDetail(id);
       if (!detail) return;
       setSelectedId(id);
-      setViewState((prev) => ({
-        ...prev,
-        [id]: { ...(prev[id] ?? DEFAULT_VIEW_STATE), visible: true },
-      }));
-      setFlyTarget((prev) => ({ layer: detail, seq: (prev?.seq ?? 0) + 1 }));
+      patchView(id, { visible: true });
+      requestFlyTo(detail);
     },
-    [ensureDetail],
+    [ensureDetail, patchView, requestFlyTo],
   );
 
   const deleteLayer = useCallback(
     async (id: string) => {
+      const name = summariesRef.current[id]?.name ?? id;
+      setDeletingIds((prev) => [...prev, id]);
       try {
         await apiClient.deleteLayer(id);
-        setSelectedId((prev) => (prev === id ? null : prev));
-        setViewState((prev) => omit(prev, id));
-        setRenderParams((prev) => omit(prev, id));
-        await refreshList();
       } catch (err) {
-        setError(errorMessage(err, "Не удалось удалить слой"));
+        setError(describeError(err, "Не удалось удалить слой"));
+        return;
+      } finally {
+        setDeletingIds((prev) => prev.filter((other) => other !== id));
       }
+      // Drop the layer right away: the list refresh below may fail, the server already forgot it.
+      autoShowRef.current.delete(id);
+      seededRef.current.delete(id);
+      setSelectedId((prev) => (prev === id ? null : prev));
+      setSummaries((prev) => omit(prev, id));
+      setDetails((prev) => omit(prev, id));
+      setOrder((prev) => prev.filter((other) => other !== id));
+      setViewState((prev) => omit(prev, id));
+      setRenderParams((prev) => omit(prev, id));
+      pushToast(`Слой «${name}» удалён`);
+      await refreshList();
     },
-    [refreshList],
+    [refreshList, pushToast],
   );
 
   const rescan = useCallback(async () => {
@@ -245,24 +444,27 @@ export function useLayerWorkspace(mockMode: boolean) {
     setError(null);
     try {
       const result = await apiClient.rescan();
-      setNotice(
+      pushToast(
         `Найдено новых: ${result.discovered}, уже в каталоге: ${result.already_indexed}, ` +
           `в очереди на COG: ${result.queued_for_cog}`,
       );
       await refreshList();
     } catch (err) {
-      setError(errorMessage(err, "Не удалось пересканировать папку"));
+      setError(describeError(err, "Не удалось пересканировать папку"));
     } finally {
       setRescanning(false);
     }
-  }, [refreshList]);
+  }, [refreshList, pushToast]);
 
   const handleUploaded = useCallback(
     (layers: LayerSummary[]) => {
       setError(null);
+      if (layers.some((l) => l.status !== "ready")) {
+        pushToast(`Файлов загружено: ${layers.length}. Идёт обработка, слой появится сам.`);
+      }
       for (const layer of layers) {
         if (layer.status === "ready") {
-          setViewState((prev) => ({ ...prev, [layer.id]: { visible: true, opacity: 1 } }));
+          patchView(layer.id, SHOWN);
         } else {
           autoShowRef.current.add(layer.id);
         }
@@ -271,10 +473,19 @@ export function useLayerWorkspace(mockMode: boolean) {
         ...prev,
         ...Object.fromEntries(layers.map((l) => [l.id, l])),
       }));
-      setOrder((prev) => [...layers.map((l) => l.id).filter((id) => !prev.includes(id)), ...prev]);
+      setOrder((prev) =>
+        prependNew(
+          prev,
+          layers.map((l) => l.id),
+        ),
+      );
       void refreshList();
+      // A layer that is ready right away is drawn only once its detail is loaded: fetch it
+      // and fly there, otherwise the upload looks like it did nothing.
+      const firstReady = layers.find((l) => l.status === "ready");
+      if (firstReady) void flyTo(firstReady.id);
     },
-    [refreshList],
+    [patchView, refreshList, flyTo, pushToast],
   );
 
   const updateRenderParams = useCallback((id: string, params: RenderParams) => {
@@ -296,10 +507,14 @@ export function useLayerWorkspace(mockMode: boolean) {
     selectedId,
     selectedDetail: selectedId ? (details[selectedId] ?? null) : null,
     flyTarget,
+    toasts,
     error,
-    notice,
+    listLoaded,
+    deletingIds,
     rescanning,
+    offline,
     dismissError: () => setError(null),
+    dismissToast,
     selectLayer,
     toggleVisible,
     setOpacity,
@@ -307,6 +522,7 @@ export function useLayerWorkspace(mockMode: boolean) {
     flyTo,
     deleteLayer,
     rescan,
+    retry,
     handleUploaded,
     updateRenderParams,
   };

@@ -7,13 +7,19 @@ import type {
   RenderParams,
   ResamplingMethod,
 } from "../types/api";
-import { formatRescale, gradientCss, parseRescale } from "../utils/colormap";
-import { formatNumber } from "../utils/format";
+import {
+  checkRescaleInput,
+  colormapLabel,
+  formatRescale,
+  gradientCss,
+  parseRescale,
+} from "../utils/colormap";
+import { formatNumber, formatPercent } from "../utils/format";
 import { buildQuickPresets, percentileRescale, validateExpression } from "../utils/spectral";
 import styles from "./StyleControls.module.css";
 import ui from "./ui.module.css";
 
-export const STYLE_DEBOUNCE_MS = 150;
+const STYLE_DEBOUNCE_MS = 150;
 
 interface StyleControlsProps {
   detail: LayerDetail;
@@ -27,10 +33,16 @@ interface StyleControlsProps {
 type Patch = (patch: Partial<RenderParams>) => void;
 
 const RESAMPLING: Array<[ResamplingMethod, string]> = [
-  ["nearest", "Nearest"],
-  ["bilinear", "Bilinear"],
-  ["cubic", "Cubic"],
+  ["nearest", "Без сглаживания"],
+  ["bilinear", "Билинейное"],
+  ["cubic", "Кубическое"],
 ];
+
+const CHANNELS = [
+  ["R", "Красный"],
+  ["G", "Зелёный"],
+  ["B", "Синий"],
+] as const;
 
 /**
  * Render-parameter controls adapted to `raster_kind`. Edits apply locally at once and are
@@ -47,16 +59,32 @@ export function StyleControls({
 }: StyleControlsProps) {
   const [draft, setDraft] = useState<RenderParams>(params);
   const onChangeRef = useRef(onChange);
+  const pendingRef = useRef<RenderParams | null>(null);
 
   useEffect(() => {
     onChangeRef.current = onChange;
   });
 
   useEffect(() => {
-    if (draft === params) return;
-    const timer = window.setTimeout(() => onChangeRef.current(draft), debounceMs);
+    if (draft === params) {
+      pendingRef.current = null;
+      return;
+    }
+    pendingRef.current = draft;
+    const timer = window.setTimeout(() => {
+      pendingRef.current = null;
+      onChangeRef.current(draft);
+    }, debounceMs);
     return () => window.clearTimeout(timer);
   }, [draft, params, debounceMs]);
+
+  // Flush an edit still waiting for the debounce when another layer is selected.
+  useEffect(
+    () => () => {
+      if (pendingRef.current) onChangeRef.current(pendingRef.current);
+    },
+    [],
+  );
 
   const update: Patch = (patch) => setDraft((prev) => ({ ...prev, ...patch }));
 
@@ -76,10 +104,8 @@ export function StyleControls({
       {detail.raster_kind === "rgb_ortho" && (
         <RgbOrthoControls detail={detail} draft={draft} update={update} />
       )}
-      {detail.raster_kind === "dem_elevation" && (
-        <ContinuousControls detail={detail} draft={draft} update={update} colormaps={colormaps} />
-      )}
-      {detail.raster_kind === "single_band_continuous" && (
+      {(detail.raster_kind === "dem_elevation" ||
+        detail.raster_kind === "single_band_continuous") && (
         <ContinuousControls detail={detail} draft={draft} update={update} colormaps={colormaps} />
       )}
       {detail.raster_kind === "multispectral" && (
@@ -102,9 +128,14 @@ interface KindProps {
   update: Patch;
 }
 
+/** Bands of the RGB composite: the chosen triple, or the first three data bands. */
+function compositeBands(detail: LayerDetail, draft: RenderParams): number[] {
+  return draft.bidx && draft.bidx.length >= 3 ? draft.bidx : detail.data_bands.slice(0, 3);
+}
+
 function bandLabel(detail: LayerDetail, band: number): string {
   const description = detail.bands_stats.find((s) => s.band_index === band)?.description;
-  return description ? `b${band} · ${description}` : `b${band}`;
+  return description ? `Канал ${band}: ${description}` : `Канал ${band}`;
 }
 
 function BandTriple({
@@ -119,12 +150,15 @@ function BandTriple({
   const bands = detail.data_bands.length > 0 ? detail.data_bands : [1, 2, 3];
   return (
     <div className={styles.bandGrid}>
-      {(["R", "G", "B"] as const).map((channel, slot) => (
-        <label key={channel} className={ui.field}>
-          <span className={styles[`channel${channel}`]}>{channel}</span>
+      {CHANNELS.map(([channel, name], slot) => (
+        <label key={channel} className={styles.bandRow}>
+          <span className={styles.channelName}>
+            <span className={styles[`channel${channel}`]} aria-hidden="true" />
+            {name}
+          </span>
           <select
             className={ui.select}
-            aria-label={`Канал ${channel}`}
+            aria-label={`${name} цвет на экране`}
             value={value[slot] ?? bands[0]}
             onChange={(e) => {
               const next = [...value];
@@ -145,21 +179,22 @@ function BandTriple({
 }
 
 function RgbOrthoControls({ detail, draft, update }: KindProps) {
-  const bidx = draft.bidx && draft.bidx.length >= 3 ? draft.bidx : detail.data_bands.slice(0, 3);
+  const bidx = compositeBands(detail, draft);
   const stretched = draft.rescale !== null;
   const stretchFor = (bands: number[]) => percentileRescale(detail, bands);
+  const noStats = stretchFor(bidx) === null;
 
   return (
     <>
-      <p className={ui.subTitle}>Порядок каналов</p>
+      <p className={ui.subTitle}>Каналы</p>
       <BandTriple
         detail={detail}
         value={bidx}
         onChange={(next) => update({ bidx: next, rescale: stretched ? stretchFor(next) : null })}
       />
 
-      <p className={ui.subTitle}>Ресемплинг</p>
-      <div className={ui.segmented} role="group" aria-label="Метод ресемплинга">
+      <p className={ui.subTitle}>Сглаживание при увеличении</p>
+      <div className={ui.segmented} role="group" aria-label="Сглаживание при увеличении">
         {RESAMPLING.map(([id, label]) => (
           <button
             key={id}
@@ -177,12 +212,12 @@ function RgbOrthoControls({ detail, draft, update }: KindProps) {
         <input
           type="checkbox"
           checked={stretched}
-          disabled={!stretched && stretchFor(bidx) === null}
+          disabled={!stretched && noStats}
           onChange={(e) => update({ rescale: e.target.checked ? stretchFor(bidx) : null })}
         />
-        Авто-растяжение p2–p98
+        Растянуть контраст по 2–98 % значений
       </label>
-      {!stretched && stretchFor(bidx) === null && (
+      {!stretched && noStats && (
         <p className={ui.hint}>Нет статистики по выбранным каналам для растяжения.</p>
       )}
     </>
@@ -199,22 +234,22 @@ function ContinuousControls({
   const stat = detail.bands_stats.find((s) => s.band_index === band) ?? detail.bands_stats[0];
   const range = parseRescale(draft.rescale)[0] ?? (stat ? [stat.min, stat.max] : [0, 1]);
   const isDem = detail.raster_kind === "dem_elevation";
-  const fallbackColormap = isDem ? "terrain" : detail.sub_kind === "index" ? "rdylgn" : "inferno";
-  const colormapId = draft.colormap ?? fallbackColormap;
-  const stops = colormaps.find((c) => c.id === colormapId)?.stops;
+  const unit = isDem ? "м" : undefined;
+  // No colormap in params means the tiler renders grayscale, so nothing is shown as selected.
+  const stops = colormaps.find((c) => c.id === draft.colormap)?.stops;
 
   return (
     <>
       <ColormapPicker
         colormaps={colormaps}
-        value={colormapId}
+        value={draft.colormap}
         onChange={(id) => update({ colormap: id })}
       />
 
       <RangeEditor
         range={range as [number, number]}
-        unit={isDem ? "м" : undefined}
-        autoLabel={isDem ? "Авто (p2–p98)" : "p2–p98"}
+        unit={unit}
+        autoLabel="Авто"
         autoRange={stat ? [stat.p2, stat.p98] : null}
         onChange={(next) => update({ rescale: formatRescale([next]) })}
       />
@@ -223,7 +258,7 @@ function ContinuousControls({
         stops={stops}
         min={range[0]}
         max={range[1]}
-        unit={isDem ? "м" : undefined}
+        unit={unit}
         title={isDem ? "Высота, м" : (stat?.description ?? "Значение")}
       />
 
@@ -236,7 +271,7 @@ function ContinuousControls({
               checked={draft.hillshade}
               onChange={(e) => update({ hillshade: e.target.checked })}
             />
-            Hillshade (отмывка рельефа)
+            Теневая отмывка рельефа
           </label>
           <Slider
             label="Азимут солнца"
@@ -259,7 +294,7 @@ function ContinuousControls({
             onChange={(altitude) => update({ altitude })}
           />
           <Slider
-            label="Z-фактор"
+            label="Усиление рельефа"
             min={0.1}
             max={10}
             step={0.1}
@@ -290,25 +325,35 @@ function MultispectralControls({
   const [rescaleText, setRescaleText] = useState(draft.rescale ?? "");
   const expressionError =
     mode === "expression" ? validateExpression(expressionText, detail.band_count) : null;
-  const bidx = draft.bidx && draft.bidx.length >= 3 ? draft.bidx : detail.data_bands.slice(0, 3);
+  // An index has one output range; a composite takes one range for all channels or one per channel.
+  const rescaleCounts = mode === "expression" ? [1] : [1, 3];
+  const rescaleCheck = checkRescaleInput(rescaleText, rescaleCounts);
+  const bidx = compositeBands(detail, draft);
+  const indexRange = parseRescale(draft.rescale)[0];
 
-  const applyPatch = (patch: Partial<RenderParams>) => {
-    if (patch.expression !== undefined) setExpressionText(patch.expression ?? "");
-    if (patch.rescale !== undefined) setRescaleText(patch.rescale ?? "");
-    update(patch);
-  };
+  // Follow external changes (presets, reset) without clobbering in-progress typing.
+  useEffect(() => {
+    setExpressionText((prev) =>
+      prev.trim() === (draft.expression ?? "") ? prev : (draft.expression ?? ""),
+    );
+  }, [draft.expression]);
+
+  useEffect(() => {
+    setRescaleText((prev) => {
+      const parsed = checkRescaleInput(prev, [1, 3]);
+      return parsed.ok && parsed.rescale === draft.rescale ? prev : (draft.rescale ?? "");
+    });
+  }, [draft.rescale]);
 
   const switchMode = (next: "rgb" | "expression") => {
     if (next === mode) return;
     if (next === "rgb") {
       const truePreset = presets.find((p) => p.id === "true_color" && p.params);
-      applyPatch(truePreset?.params ?? { bidx, expression: null, rescale: null, colormap: null });
+      update(truePreset?.params ?? { bidx, expression: null, rescale: null, colormap: null });
       return;
     }
     const index = presets.find((p) => p.params?.expression);
-    applyPatch(
-      index?.params ?? { bidx: null, expression: "b1", rescale: null, colormap: "viridis" },
-    );
+    update(index?.params ?? { bidx: null, expression: "b1", rescale: null, colormap: "viridis" });
   };
 
   const isActive = (params: Partial<RenderParams>) =>
@@ -325,7 +370,7 @@ function MultispectralControls({
           aria-pressed={mode === "rgb"}
           onClick={() => switchMode("rgb")}
         >
-          Композит R/G/B
+          Цветной синтез
         </button>
         <button
           type="button"
@@ -337,7 +382,7 @@ function MultispectralControls({
         </button>
       </div>
 
-      <p className={ui.subTitle}>Пресеты</p>
+      <p className={ui.subTitle}>Готовые варианты</p>
       <div className={styles.presetGrid}>
         {presets.map((preset) => {
           const active = preset.params !== null && isActive(preset.params);
@@ -349,7 +394,7 @@ function MultispectralControls({
               aria-pressed={active}
               disabled={!preset.params}
               title={preset.unavailableReason ?? preset.name}
-              onClick={() => preset.params && applyPatch(preset.params)}
+              onClick={() => preset.params && update(preset.params)}
             >
               {preset.name}
             </button>
@@ -358,19 +403,17 @@ function MultispectralControls({
       </div>
 
       {mode === "rgb" ? (
-        <>
-          <BandTriple
-            detail={detail}
-            value={bidx}
-            onChange={(next) =>
-              applyPatch({ bidx: next, expression: null, rescale: percentileRescale(detail, next) })
-            }
-          />
-        </>
+        <BandTriple
+          detail={detail}
+          value={bidx}
+          onChange={(next) =>
+            update({ bidx: next, expression: null, rescale: percentileRescale(detail, next) })
+          }
+        />
       ) : (
         <>
           <label className={ui.field}>
-            Формула (b1..b{detail.band_count})
+            Формула, каналы b1–b{detail.band_count}
             <input
               className={`${ui.input} ${ui.mono} ${expressionError ? ui.inputInvalid : ""}`}
               value={expressionText}
@@ -386,36 +429,50 @@ function MultispectralControls({
               }}
             />
           </label>
-          {expressionError && <p className={ui.errorText}>{expressionError}</p>}
+          {expressionError ? (
+            <p className={ui.errorText}>{expressionError}</p>
+          ) : (
+            <p className={ui.hint}>Можно: каналы bN, числа, + − * / и скобки.</p>
+          )}
           <ColormapPicker
             colormaps={colormaps}
-            value={draft.colormap ?? "rdylgn"}
+            value={draft.colormap}
             onChange={(id) => update({ colormap: id })}
           />
         </>
       )}
 
       <label className={ui.field}>
-        Rescale ({mode === "rgb" ? "min,max на канал через «;»" : "min,max"})
+        Диапазон растяжения
         <input
-          className={`${ui.input} ${ui.mono}`}
+          className={`${ui.input} ${ui.mono} ${rescaleCheck.ok ? "" : ui.inputInvalid}`}
           value={rescaleText}
           placeholder={mode === "rgb" ? "1900,17500;2400,16800;1800,14200" : "-0.2,0.9"}
           spellCheck={false}
+          aria-invalid={rescaleCheck.ok ? undefined : true}
           onChange={(e) => {
             const text = e.target.value;
             setRescaleText(text);
-            if (!text.trim()) update({ rescale: null });
-            else if (parseRescale(text).length > 0) update({ rescale: text.trim() });
+            const result = checkRescaleInput(text, rescaleCounts);
+            if (result.ok) update({ rescale: result.rescale });
           }}
         />
       </label>
+      {rescaleCheck.ok ? (
+        <p className={ui.hint}>
+          {mode === "rgb"
+            ? "Два числа через запятую: от и до. Можно задать по диапазону на каждый канал через «;». Пусто: без растяжения."
+            : "Значения индекса от и до, которые растягиваются на палитру."}
+        </p>
+      ) : (
+        <p className={ui.errorText}>{rescaleCheck.error}</p>
+      )}
 
       {mode === "expression" && (
         <ColorLegend
-          stops={colormaps.find((c) => c.id === (draft.colormap ?? "rdylgn"))?.stops}
-          min={parseRescale(draft.rescale)[0]?.[0] ?? -1}
-          max={parseRescale(draft.rescale)[0]?.[1] ?? 1}
+          stops={colormaps.find((c) => c.id === draft.colormap)?.stops}
+          min={indexRange?.[0] ?? -1}
+          max={indexRange?.[1] ?? 1}
           title="Значение индекса"
         />
       )}
@@ -423,8 +480,7 @@ function MultispectralControls({
   );
 }
 
-export function CategoryLegend({ detail }: { detail: LayerDetail }) {
-  const [focused, setFocused] = useState<number | null>(null);
+function CategoryLegend({ detail }: { detail: LayerDetail }) {
   const categories = detail.categories ?? [];
 
   if (categories.length === 0) {
@@ -433,42 +489,32 @@ export function CategoryLegend({ detail }: { detail: LayerDetail }) {
 
   return (
     <>
-      <p className={ui.subTitle}>Легенда классов</p>
+      <p className={ui.subTitle}>Классы</p>
       <ul className={styles.categoryList} aria-label="Легенда классов">
-        {categories.map((item) => {
-          const active = focused === item.value;
-          return (
-            <li key={item.value}>
-              <button
-                type="button"
-                className={`${styles.categoryRow} ${active ? styles.categoryRowActive : ""}`}
-                aria-pressed={active}
-                onClick={() => setFocused(active ? null : item.value)}
-              >
-                <span
-                  className={styles.swatch}
-                  style={{ background: item.color_hex }}
-                  aria-hidden="true"
-                />
-                <span className={styles.categoryLabel}>{item.label}</span>
-                <span className={`${styles.categoryValue} tabular`}>{item.value}</span>
-                <span className={`${styles.categoryPercent} tabular`}>
-                  {item.pixel_percent === null ? "—" : `${formatNumber(item.pixel_percent, 1)}%`}
-                </span>
-                <span className={styles.categoryBar} aria-hidden="true">
-                  <span
-                    style={{
-                      width: `${Math.min(100, item.pixel_percent ?? 0)}%`,
-                      background: item.color_hex,
-                    }}
-                  />
-                </span>
-              </button>
-            </li>
-          );
-        })}
+        {categories.map((item) => (
+          <li key={item.value} className={styles.categoryRow}>
+            <span
+              className={styles.swatch}
+              style={{ background: item.color_hex }}
+              aria-hidden="true"
+            />
+            <span className={styles.categoryLabel}>{item.label}</span>
+            <span className={`${styles.categoryValue} tabular`}>{item.value}</span>
+            <span className={`${styles.categoryPercent} tabular`}>
+              {item.pixel_percent === null ? "—" : formatPercent(item.pixel_percent, 1)}
+            </span>
+            <span className={styles.categoryBar} aria-hidden="true">
+              <span
+                style={{
+                  width: `${Math.min(100, item.pixel_percent ?? 0)}%`,
+                  background: item.color_hex,
+                }}
+              />
+            </span>
+          </li>
+        ))}
       </ul>
-      <p className={ui.hint}>Ресемплинг nearest: границы классов не размываются.</p>
+      <p className={ui.hint}>Границы классов не сглаживаются при увеличении.</p>
     </>
   );
 }
@@ -479,7 +525,7 @@ function ColormapPicker({
   onChange,
 }: {
   colormaps: ColormapPreset[];
-  value: string;
+  value: string | null;
   onChange: (id: string) => void;
 }) {
   if (colormaps.length === 0) {
@@ -487,22 +533,22 @@ function ColormapPicker({
   }
   return (
     <div className={ui.field}>
-      <span>Палитра (colormap)</span>
-      <div className={styles.colormapGrid} role="radiogroup" aria-label="Палитра">
+      <span>Палитра</span>
+      <div className={styles.colormapGrid} role="group" aria-label="Палитра">
         {colormaps.map((cmap) => (
           <button
             key={cmap.id}
             type="button"
-            role="radio"
-            aria-checked={cmap.id === value}
+            aria-pressed={cmap.id === value}
             className={`${styles.colormapOption} ${cmap.id === value ? styles.colormapActive : ""}`}
             onClick={() => onChange(cmap.id)}
           >
             <span className={styles.gradient} style={{ background: gradientCss(cmap.stops) }} />
-            <span className={styles.colormapName}>{cmap.name}</span>
+            <span className={styles.colormapName}>{colormapLabel(cmap)}</span>
           </button>
         ))}
       </div>
+      {value === null && <span className={ui.hint}>Палитра не выбрана: оттенки серого.</span>}
     </div>
   );
 }
@@ -521,57 +567,74 @@ function RangeEditor({
   onChange: (range: [number, number]) => void;
 }) {
   const [lo, hi] = range;
-  const [text, setText] = useState<[string, string]>([String(lo), String(hi)]);
+  const [text, setText] = useState<[string, string]>([shortNumber(lo), shortNumber(hi)]);
 
   // Follow external range changes (auto p2–p98, reset) without clobbering in-progress typing.
   useEffect(() => {
     setText((prev) =>
-      Number(prev[0]) === lo && Number(prev[1]) === hi ? prev : [String(lo), String(hi)],
+      Number(prev[0]) === lo && Number(prev[1]) === hi ? prev : [shortNumber(lo), shortNumber(hi)],
     );
   }, [lo, hi]);
+
+  const error = rangeError(Number.parseFloat(text[0]), Number.parseFloat(text[1]));
 
   const edit = (slot: 0 | 1, value: string) => {
     const next: [string, string] = slot === 0 ? [value, text[1]] : [text[0], value];
     setText(next);
     const nextLo = Number.parseFloat(next[0]);
     const nextHi = Number.parseFloat(next[1]);
-    if (Number.isFinite(nextLo) && Number.isFinite(nextHi) && nextLo < nextHi) {
-      onChange([nextLo, nextHi]);
-    }
+    if (rangeError(nextLo, nextHi) === null) onChange([nextLo, nextHi]);
   };
 
   return (
-    <div className={styles.rangeRow}>
-      <label className={ui.field}>
-        Min{unit ? `, ${unit}` : ""}
-        <input
-          type="number"
-          className={ui.input}
-          value={text[0]}
-          step="any"
-          onChange={(e) => edit(0, e.target.value)}
-        />
-      </label>
-      <label className={ui.field}>
-        Max{unit ? `, ${unit}` : ""}
-        <input
-          type="number"
-          className={ui.input}
-          value={text[1]}
-          step="any"
-          onChange={(e) => edit(1, e.target.value)}
-        />
-      </label>
-      <button
-        type="button"
-        className={ui.btn}
-        disabled={!autoRange}
-        onClick={() => autoRange && onChange(autoRange)}
-      >
-        {autoLabel}
-      </button>
-    </div>
+    <>
+      <div className={styles.rangeRow}>
+        <label className={ui.field}>
+          От{unit ? `, ${unit}` : ""}
+          <input
+            type="number"
+            className={`${ui.input} ${error ? ui.inputInvalid : ""}`}
+            aria-invalid={error ? true : undefined}
+            value={text[0]}
+            step="any"
+            onChange={(e) => edit(0, e.target.value)}
+          />
+        </label>
+        <label className={ui.field}>
+          До{unit ? `, ${unit}` : ""}
+          <input
+            type="number"
+            className={`${ui.input} ${error ? ui.inputInvalid : ""}`}
+            aria-invalid={error ? true : undefined}
+            value={text[1]}
+            step="any"
+            onChange={(e) => edit(1, e.target.value)}
+          />
+        </label>
+        <button
+          type="button"
+          className={ui.btn}
+          disabled={!autoRange}
+          onClick={() => autoRange && onChange(autoRange)}
+        >
+          {autoLabel}
+        </button>
+      </div>
+      {error && <p className={ui.errorText}>{error}</p>}
+    </>
   );
+}
+
+/** Why a typed range cannot be applied, or `null` when it can. */
+function rangeError(lo: number, hi: number): string | null {
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return "Заполните оба поля";
+  if (lo >= hi) return "Значение «от» должно быть меньше «до»";
+  return null;
+}
+
+/** Float32 statistics arrive as `436.4000244140625`: six significant digits are enough to edit. */
+function shortNumber(value: number): string {
+  return String(Number(value.toPrecision(6)));
 }
 
 function Slider({
@@ -610,6 +673,7 @@ function Slider({
         step={step}
         value={value}
         disabled={disabled}
+        aria-valuetext={`${formatNumber(value, 1)}${unit}`}
         onChange={(e) => onChange(Number(e.target.value))}
       />
     </label>

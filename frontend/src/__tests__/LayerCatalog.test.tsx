@@ -38,7 +38,7 @@ describe("LayerCatalog", () => {
     renderCatalog();
     expect(screen.getAllByRole("listitem")).toHaveLength(5);
 
-    fireEvent.click(screen.getByRole("button", { name: "Средний" }));
+    fireEvent.click(screen.getByRole("button", { name: "Средние" }));
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Поиск слоёв" }), {
@@ -62,15 +62,15 @@ describe("LayerCatalog", () => {
 
     fireEvent.change(within(top).getByRole("slider"), { target: { value: "0.25" } });
     expect(handlers.onOpacityChange).toHaveBeenCalledWith(layers[0].id, 0.25);
-    expect(within(top).getByText("50%")).toBeInTheDocument();
+    expect(within(top).getByText("50 %")).toBeInTheDocument();
 
-    fireEvent.click(within(top).getByRole("button", { name: "Перелёт" }));
+    fireEvent.click(within(top).getByRole("button", { name: "Перейти к слою" }));
     expect(handlers.onFlyTo).toHaveBeenCalledWith(layers[0].id);
   });
 
   it("offers deletion only for uploaded layers and asks for confirmation", () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    const handlers = renderCatalog();
+    const handlers = renderCatalog({ selectedId: "mock-landcover-classes" });
 
     const deleteButtons = screen.getAllByRole("button", { name: /Удалить слой/ });
     expect(deleteButtons).toHaveLength(1);
@@ -90,10 +90,36 @@ describe("LayerCatalog", () => {
     const handlers = renderCatalog({ layers: [pending, ...layers] });
 
     const card = screen.getByTestId("layer-card-pending-1");
-    expect(within(card).getByText("45%")).toBeInTheDocument();
+    expect(within(card).getByText("45 %")).toBeInTheDocument();
     expect(within(card).getByRole("checkbox")).toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: "Обновить папку" }));
     expect(handlers.onRescan).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a loading skeleton instead of the empty-catalog text while the list is loading", () => {
+    renderCatalog({ layers: [], loading: true });
+
+    expect(screen.getByTestId("catalog-skeleton")).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByText(/Слоёв пока нет/)).not.toBeInTheDocument();
+  });
+
+  it("offers a retry when the server is unreachable and the catalog is empty", () => {
+    const onRetry = vi.fn();
+    renderCatalog({ layers: [], offline: true, onRetry });
+
+    expect(screen.getByText(/Список слоёв недоступен/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("locks the delete button while the layer is being deleted", () => {
+    renderCatalog({
+      selectedId: "mock-landcover-classes",
+      deletingIds: ["mock-landcover-classes"],
+    });
+
+    expect(screen.getByRole("button", { name: /Удалить слой/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Удалить слой/ })).toHaveTextContent("Удаляю…");
   });
 });

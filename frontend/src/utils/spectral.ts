@@ -3,7 +3,7 @@ import { formatRescale } from "./colormap";
 
 export type BandRole = "blue" | "green" | "red" | "rededge" | "nir";
 
-export const MAX_EXPRESSION_LENGTH = 128;
+const MAX_EXPRESSION_LENGTH = 128;
 
 const ROLE_PATTERNS: Array<[BandRole, RegExp]> = [
   ["rededge", /red\s*-?\s*edge|\bre\b|7[0-4]\d\s*nm/i],
@@ -42,7 +42,7 @@ export interface QuickPreset {
   unavailableReason?: string;
 }
 
-export function presetToParams(preset: SpectralPreset): Partial<RenderParams> {
+function presetToParams(preset: SpectralPreset): Partial<RenderParams> {
   if (preset.mode === "expression") {
     return {
       bidx: null,
@@ -74,8 +74,8 @@ const FALLBACK_FORMULAS: Record<string, ExpressionPreset> = {
 };
 
 const QUICK_LABELS: Record<(typeof QUICK_IDS)[number], string> = {
-  true_color: "True Color",
-  cir: "CIR",
+  true_color: "Естественные цвета",
+  cir: "Ближний ИК (CIR)",
   ndvi: "NDVI",
   ndre: "NDRE",
 };
@@ -124,17 +124,17 @@ export function buildQuickPresets(
   };
 
   const quick: QuickPreset[] = QUICK_IDS.map((id) => {
+    const name = QUICK_LABELS[id];
     const preset = own.get(id);
-    if (preset) return { id, name: QUICK_LABELS[id], params: presetToParams(preset) };
+    if (preset) return { id, name, params: presetToParams(preset) };
     const params = derived[id]();
-    return params
-      ? { id, name: QUICK_LABELS[id], params }
-      : {
-          id,
-          name: QUICK_LABELS[id],
-          params: null,
-          unavailableReason: "Не удалось определить нужные каналы по описаниям",
-        };
+    if (params) return { id, name, params };
+    return {
+      id,
+      name,
+      params: null,
+      unavailableReason: "Не удалось определить нужные каналы по описаниям",
+    };
   });
 
   const extra = detail.spectral_presets
@@ -157,22 +157,34 @@ export function validateExpression(expression: string, bandCount: number): strin
   const tokens = trimmed.match(/b\d+|\d+(?:\.\d+)?|[()+\-*/]|\s+|./g) ?? [];
   let bands = 0;
   let depth = 0;
+  // Operands and binary operators must alternate; only a unary minus may precede an operand.
+  let expectOperand = true;
   for (const token of tokens) {
     if (/^\s+$/.test(token)) continue;
-    if (/^b\d+$/.test(token)) {
-      const band = Number(token.slice(1));
-      if (band < 1 || band > bandCount) return `Канал ${token} вне диапазона b1..b${bandCount}`;
-      bands += 1;
+    if (/^b\d+$/.test(token) || /^\d+(?:\.\d+)?$/.test(token)) {
+      if (!expectOperand) return `Пропущен оператор перед «${token}»`;
+      if (token.startsWith("b")) {
+        const band = Number(token.slice(1));
+        if (band < 1 || band > bandCount) return `Канал ${token} вне диапазона b1..b${bandCount}`;
+        bands += 1;
+      }
+      expectOperand = false;
     } else if (token === "(") {
+      if (!expectOperand) return "Пропущен оператор перед «(»";
       depth += 1;
     } else if (token === ")") {
+      if (expectOperand) return "Пустые скобки или оператор перед «)»";
       depth -= 1;
       if (depth < 0) return "Лишняя закрывающая скобка";
-    } else if (!/^(\d+(?:\.\d+)?|[+\-*/])$/.test(token)) {
+    } else if (/^[+\-*/]$/.test(token)) {
+      if (expectOperand && token !== "-") return `Оператор «${token}» без левого операнда`;
+      expectOperand = true;
+    } else {
       return `Недопустимый символ «${token}»`;
     }
   }
   if (depth !== 0) return "Скобки не сбалансированы";
+  if (expectOperand) return "Формула не может заканчиваться оператором";
   if (bands === 0) return "Формула должна использовать хотя бы один канал bN";
   return null;
 }

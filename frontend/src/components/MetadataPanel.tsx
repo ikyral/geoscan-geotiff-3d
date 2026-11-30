@@ -1,156 +1,185 @@
 import { useState } from "react";
 
-import type { BandStats, LayerDetail } from "../types/api";
+import type { BandStats, LayerDetail, RenderParams } from "../types/api";
+import { parseRescale } from "../utils/colormap";
 import {
   KIND_LABEL,
   STATUS_LABEL,
+  SUB_KIND_LABEL,
   TIER_LABEL,
   formatBytes,
   formatDuration,
   formatGsd,
   formatNumber,
+  formatPercent,
 } from "../utils/format";
 import styles from "./MetadataPanel.module.css";
 import ui from "./ui.module.css";
 
 interface MetadataPanelProps {
   detail: LayerDetail;
+  /** Current render parameters: used to show the stretched range on the histogram. */
+  params?: RenderParams;
 }
 
-export function MetadataPanel({ detail }: MetadataPanelProps) {
+/** Range of `band` that is currently stretched onto the colors, if any. */
+function stretchedRange(
+  detail: LayerDetail,
+  params: RenderParams | undefined,
+  band: number,
+): [number, number] | null {
+  if (!params || params.expression) return null;
+  const ranges = parseRescale(params.rescale);
+  if (ranges.length === 0) return null;
+  const bands = params.bidx && params.bidx.length > 0 ? params.bidx : detail.data_bands;
+  const slot = bands.indexOf(band);
+  if (slot < 0) return null;
+  return ranges[slot] ?? ranges[0];
+}
+
+/** Size of the COG copy; a file that is already COG needs none. */
+function cogCopyText(detail: LayerDetail): string {
+  if (detail.cog_size_bytes !== null) return formatBytes(detail.cog_size_bytes);
+  return detail.processing_flags.is_zero_copy ? "не нужна" : "—";
+}
+
+export function MetadataPanel({ detail, params }: MetadataPanelProps) {
+  const shownBand = params?.bidx?.[0];
   const [bandIndex, setBandIndex] = useState<number | null>(
-    detail.bands_stats[0]?.band_index ?? null,
+    detail.bands_stats.find((s) => s.band_index === shownBand)?.band_index ??
+      detail.bands_stats[0]?.band_index ??
+      null,
   );
   const stat =
     detail.bands_stats.find((s) => s.band_index === bandIndex) ?? detail.bands_stats[0] ?? null;
   const flags = detail.processing_flags;
+  const subKind = detail.sub_kind ? SUB_KIND_LABEL[detail.sub_kind] : null;
 
-  const badges: Array<[string, boolean]> = [
-    ["Zero-Copy", flags.is_zero_copy],
-    ["BigTIFF", flags.is_bigtiff],
-    ["Custom CRS", flags.is_custom_crs],
-    ["Reprojected", flags.needs_reprojection],
-    ["Alpha", flags.has_alpha],
-  ];
+  const features = [
+    flags.is_zero_copy && "Файл уже в формате COG и читается напрямую",
+    flags.is_bigtiff && "Формат BigTIFF (файл больше 4 ГБ)",
+    flags.is_custom_crs && "Нестандартная система координат",
+    flags.needs_reprojection && "Перепроецируется для показа на глобусе",
+    flags.has_alpha && "Есть канал прозрачности",
+  ].filter((item): item is string => Boolean(item));
 
   return (
-    <section className={ui.section} aria-label="Метаданные слоя">
-      <h2 className={ui.sectionTitle}>Метаданные</h2>
+    <>
+      <section className={ui.section} aria-label="Сведения о файле">
+        <h2 className={ui.sectionTitle}>Сведения о файле</h2>
 
-      <div className={styles.badges}>
-        <span className={`${ui.badge} ${ui.badgeOn}`}>
-          {TIER_LABEL[detail.complexity_tier]} · {KIND_LABEL[detail.raster_kind]}
-          {detail.sub_kind ? ` (${detail.sub_kind})` : ""}
-        </span>
-        {badges.map(([label, on]) => (
-          <span
-            key={label}
-            className={`${ui.badge} ${on ? ui.badgeOn : styles.badgeOff}`}
-            title={on ? "Да" : "Нет"}
-          >
-            {label}
-          </span>
-        ))}
-      </div>
+        <dl className={styles.kv}>
+          <dt>Тип данных</dt>
+          <dd>
+            {KIND_LABEL[detail.raster_kind]}
+            {subKind ? `, ${subKind}` : ""}
+          </dd>
+          <dt>Состояние</dt>
+          <dd>{STATUS_LABEL[detail.status]}</dd>
+          <dt>Сложность обработки</dt>
+          <dd>{TIER_LABEL[detail.complexity_tier]}</dd>
+          <dt>Система координат</dt>
+          <dd>{detail.crs_name}</dd>
+          <dt>Код EPSG</dt>
+          <dd className="tabular">{detail.crs_epsg ?? "нет, задана описанием WKT"}</dd>
+          <dt>Размер растра</dt>
+          <dd className="tabular">
+            {formatNumber(detail.width)} × {formatNumber(detail.height)} пикс.
+          </dd>
+          <dt>Каналы</dt>
+          <dd className="tabular">
+            {detail.band_count}, тип {detail.dtype}
+            {detail.alpha_band ? `, прозрачность в канале ${detail.alpha_band}` : ""}
+          </dd>
+          <dt>Пустое значение</dt>
+          <dd className="tabular">{detail.nodata ?? "не задано"}</dd>
+          <dt>Разрешение на местности</dt>
+          <dd className="tabular">{formatGsd(detail.gsd_meters)}</dd>
+          <dt>Уровни масштаба</dt>
+          <dd className="tabular">
+            {detail.min_zoom}–{detail.max_zoom}
+          </dd>
+          <dt>Размер файла</dt>
+          <dd className="tabular">{formatBytes(detail.file_size_bytes)}</dd>
+          <dt>Копия в COG</dt>
+          <dd className="tabular">{cogCopyText(detail)}</dd>
+          <dt>Время обработки</dt>
+          <dd className="tabular">{formatDuration(detail.processing_time_ms)}</dd>
+        </dl>
 
-      <dl className={styles.kv}>
-        <dt>Статус</dt>
-        <dd>{STATUS_LABEL[detail.status]}</dd>
-        <dt>CRS</dt>
-        <dd>{detail.crs_name}</dd>
-        <dt>EPSG</dt>
-        <dd className="tabular">{detail.crs_epsg ?? "нет (WKT)"}</dd>
-        <dt>Размер</dt>
-        <dd className="tabular">
-          {formatNumber(detail.width)} × {formatNumber(detail.height)} px
-        </dd>
-        <dt>Каналы</dt>
-        <dd className="tabular">
-          {detail.band_count} × {detail.dtype}
-          {detail.alpha_band ? ` (alpha: b${detail.alpha_band})` : ""}
-        </dd>
-        <dt>NoData</dt>
-        <dd className="tabular">{detail.nodata ?? "—"}</dd>
-        <dt>GSD</dt>
-        <dd className="tabular">{formatGsd(detail.gsd_meters)}</dd>
-        <dt>Зум</dt>
-        <dd className="tabular">
-          {detail.min_zoom}–{detail.max_zoom}
-        </dd>
-        <dt>Файл</dt>
-        <dd className="tabular">{formatBytes(detail.file_size_bytes)}</dd>
-        <dt>COG</dt>
-        <dd className="tabular">
-          {detail.cog_size_bytes !== null
-            ? formatBytes(detail.cog_size_bytes)
-            : flags.is_zero_copy
-              ? "исходный файл (Zero-Copy)"
-              : "—"}
-        </dd>
-        <dt>Обработка</dt>
-        <dd className="tabular">{formatDuration(detail.processing_time_ms)}</dd>
-      </dl>
+        {features.length > 0 && (
+          <ul className={styles.features} aria-label="Особенности файла">
+            {features.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {stat && (
-        <div className={ui.card}>
+        <section className={ui.section} aria-label="Распределение значений">
           <div className={ui.sectionHeader}>
-            <p className={ui.subTitle}>Гистограмма</p>
-            {detail.bands_stats.length > 1 && (
-              <select
-                className={`${ui.select} ${styles.bandSelect}`}
-                aria-label="Канал гистограммы"
-                value={stat.band_index}
-                onChange={(e) => setBandIndex(Number(e.target.value))}
-              >
-                {detail.bands_stats.map((s) => (
-                  <option key={s.band_index} value={s.band_index}>
-                    b{s.band_index}
-                    {s.description ? ` · ${s.description}` : ""}
-                  </option>
-                ))}
-              </select>
-            )}
+            <h2 className={ui.sectionTitle}>Распределение значений</h2>
           </div>
-          <Histogram stat={stat} />
+          {detail.bands_stats.length > 1 && (
+            <select
+              className={ui.select}
+              aria-label="Канал гистограммы"
+              value={stat.band_index}
+              onChange={(e) => setBandIndex(Number(e.target.value))}
+            >
+              {detail.bands_stats.map((s) => (
+                <option key={s.band_index} value={s.band_index}>
+                  Канал {s.band_index}
+                  {s.description ? `: ${s.description}` : ""}
+                </option>
+              ))}
+            </select>
+          )}
+          <Histogram stat={stat} stretched={stretchedRange(detail, params, stat.band_index)} />
+          <p className={ui.hint}>
+            Сколько пикселей имеет каждое значение. Пунктир отсекает 2 % самых тёмных и 2 % самых
+            светлых пикселей, заливка показывает диапазон, который сейчас растянут на цвета.
+          </p>
           <dl className={styles.statGrid}>
-            <dt>min</dt>
+            <dt>Минимум</dt>
             <dd>{formatNumber(stat.min)}</dd>
-            <dt>max</dt>
+            <dt>Максимум</dt>
             <dd>{formatNumber(stat.max)}</dd>
-            <dt>mean</dt>
+            <dt>Среднее</dt>
             <dd>{formatNumber(stat.mean)}</dd>
-            <dt>std</dt>
+            <dt>Разброс (σ)</dt>
             <dd>{formatNumber(stat.std)}</dd>
-            <dt>p2</dt>
+            <dt>Граница 2 %</dt>
             <dd>{formatNumber(stat.p2)}</dd>
-            <dt>p98</dt>
+            <dt>Граница 98 %</dt>
             <dd>{formatNumber(stat.p98)}</dd>
-            <dt>valid</dt>
-            <dd>{formatNumber(stat.valid_percent, 1)}%</dd>
+            <dt>Есть данные</dt>
+            <dd>{formatPercent(stat.valid_percent, 1)}</dd>
           </dl>
-        </div>
+        </section>
       )}
-    </section>
+    </>
   );
 }
 
-const WIDTH = 280;
+const WIDTH = 300;
 const HEIGHT = 90;
 
-function Histogram({ stat }: { stat: BandStats }) {
+function Histogram({ stat, stretched }: { stat: BandStats; stretched: [number, number] | null }) {
   const counts = stat.histogram_counts;
   const bins = stat.histogram_bins;
   if (counts.length === 0 || bins.length < 2) {
-    return <p className={ui.hint}>Нет данных гистограммы.</p>;
+    return <p className={ui.hint}>Для этого канала гистограмма не рассчитана.</p>;
   }
   const lo = bins[0];
   const hi = bins[bins.length - 1];
   const span = hi - lo || 1;
   const peak = Math.max(...counts, 1);
-  const x = (value: number) => ((value - lo) / span) * WIDTH;
+  const x = (value: number) => Math.min(WIDTH, Math.max(0, ((value - lo) / span) * WIDTH));
   const markers: Array<[string, number]> = [
-    ["p2", stat.p2],
-    ["p98", stat.p98],
+    ["2 %", stat.p2],
+    ["98 %", stat.p98],
   ];
 
   return (
@@ -158,12 +187,21 @@ function Histogram({ stat }: { stat: BandStats }) {
       className={styles.histogram}
       viewBox={`0 0 ${WIDTH} ${HEIGHT + 14}`}
       role="img"
-      aria-label={`Гистограмма канала b${stat.band_index}, p2 = ${stat.p2}, p98 = ${stat.p98}`}
+      aria-label={`Гистограмма канала ${stat.band_index}: граница 2 % = ${formatNumber(stat.p2)}, граница 98 % = ${formatNumber(stat.p98)}`}
     >
+      {stretched && (
+        <rect
+          className={styles.stretch}
+          x={x(stretched[0])}
+          y={0}
+          width={Math.max(1, x(stretched[1]) - x(stretched[0]))}
+          height={HEIGHT}
+        />
+      )}
       {counts.map((count, i) => {
         const left = x(bins[i] ?? lo);
         const right = x(bins[i + 1] ?? hi);
-        const h = (count / peak) * (HEIGHT - 12);
+        const h = (count / peak) * (HEIGHT - 14);
         return (
           <rect
             key={i}
@@ -175,17 +213,13 @@ function Histogram({ stat }: { stat: BandStats }) {
           />
         );
       })}
-      {markers.map(([label, value]) => {
+      <line className={styles.baseline} x1={0} x2={WIDTH} y1={HEIGHT} y2={HEIGHT} />
+      {markers.map(([label, value], i) => {
         const mx = Math.min(WIDTH - 1, Math.max(1, x(value)));
         return (
           <g key={label} className={styles.marker}>
             <line x1={mx} x2={mx} y1={0} y2={HEIGHT} />
-            <text
-              x={mx}
-              y={9}
-              textAnchor={label === "p2" ? "start" : "end"}
-              dx={label === "p2" ? 3 : -3}
-            >
+            <text x={mx} y={9} textAnchor={i === 0 ? "start" : "end"} dx={i === 0 ? 3 : -3}>
               {label}
             </text>
           </g>

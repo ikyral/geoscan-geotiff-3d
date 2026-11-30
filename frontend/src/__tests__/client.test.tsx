@@ -1,8 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
-import { ApiClient } from "../api/client";
+import { ApiClient, apiClient } from "../api/client";
 import { buildTileUrlTemplate } from "../utils/tileUrl";
 
 vi.mock("../components/GlobeViewer", () => ({
@@ -49,12 +49,14 @@ describe("ApiClient mock mode", () => {
 });
 
 describe("App shell", () => {
+  // Without demo data the shell would hit a real network: no request may leave a unit test.
+  beforeEach(() => apiClient.setMockMode(true));
+  afterEach(() => apiClient.setMockMode(false));
+
   it("renders the 3D GIS shell and mocked globe container", async () => {
     render(<App />);
-    expect(screen.getByText("GeoScan 3D GIS")).toBeInTheDocument();
-    expect(screen.getByTestId("globe-viewer-mock")).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByRole("status")).toBeInTheDocument();
-    });
+    expect(screen.getByRole("heading", { name: /Слои/ })).toBeInTheDocument();
+    expect(await screen.findByTestId("globe-viewer-mock")).toBeInTheDocument();
+    expect(await screen.findByText("Демо-данные, готово слоёв: 5")).toBeInTheDocument();
   });
 });

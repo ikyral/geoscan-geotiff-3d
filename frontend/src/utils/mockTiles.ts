@@ -1,16 +1,20 @@
 import type { BandStats, LayerDetail, RenderParams } from "../types/api";
-import { hexToRgb, parseRescale, sampleStops, type Rgb } from "./colormap";
+import { hexToRgb, parseRescale, parseStops, sampleRgbStops, type Rgb } from "./colormap";
 
-export const MOCK_TILE_SIZE = 256;
+/**
+ * Mock tiles are drawn on the main thread: 128 px is 4x less work than 256 px and Cesium
+ * stretches the texture over the 256 px tile, which is invisible on a smooth synthetic field.
+ */
+const MOCK_TILE_SIZE = 128;
 
-export interface DegreeRectangle {
+interface DegreeRectangle {
   west: number;
   south: number;
   east: number;
   north: number;
 }
 
-export interface MockTileOptions {
+interface MockTileOptions {
   layer: LayerDetail;
   params: RenderParams;
   colormaps: Record<string, string[]>;
@@ -42,6 +46,14 @@ function field(u: number, v: number, phase: number): number {
     0.14 * Math.sin((u + v) * 23 + phase * 2) +
     0.08 * Math.cos(u * 41 - v * 37 + phase * 3);
   return Math.min(1, Math.max(0, value));
+}
+
+/** The field of one band: each band gets its own offset and phase, so channels differ. */
+function bandField(band: number, phase: number): (u: number, v: number) => number {
+  const du = band * 0.035;
+  const dv = -band * 0.021;
+  const bandPhase = phase + band * 0.7;
+  return (u, v) => field(u + du, v + dv, bandPhase);
 }
 
 function mercatorY(latDeg: number): number {
@@ -95,72 +107,76 @@ export function renderMockTile(
   const isExpression = Boolean(params.expression);
   const bands = params.bidx && params.bidx.length > 0 ? params.bidx : layer.data_bands;
 
-  const bandRange = (band: number, slot: number): [number, number] => {
+  // Everything that does not depend on the pixel is resolved once per tile, not per pixel.
+  const sampler = (band: number, slot: number) => {
+    const stat = statsFor(layer, band);
     const explicit = ranges[slot] ?? ranges[0];
-    if (explicit) return explicit;
-    const stat = statsFor(layer, band);
-    if (stat) return [stat.min, stat.max];
-    return layer.dtype === "uint8" ? [0, 255] : [0, 1];
+    const [lo, hi]: [number, number] =
+      explicit ?? (stat ? [stat.min, stat.max] : layer.dtype === "uint8" ? [0, 255] : [0, 1]);
+    const bandValue = bandField(band, phase);
+    const p2 = stat?.p2 ?? 0;
+    const spread = stat ? stat.p98 - stat.p2 : 0;
+    /** Normalized `0..1` value of the band at layer coordinates `(u, v)`. */
+    return (u: number, v: number): number => {
+      // Same field as `elev` in the hillshade branch, so shading matches the colors.
+      const f = bandValue(u, v);
+      const value = stat ? p2 + (f - 0.1) * 1.25 * spread : f * 255;
+      return hi === lo ? 0 : Math.min(1, Math.max(0, (value - lo) / (hi - lo)));
+    };
   };
 
-  const bandValue = (band: number, u: number, v: number): number => {
-    const stat = statsFor(layer, band);
-    // Same offsets as `elev` in the hillshade branch, so shading matches the colors.
-    const f = field(u + band * 0.035, v - band * 0.021, phase + band * 0.7);
-    if (!stat) return f * 255;
-    return stat.p2 + (f - 0.1) * 1.25 * (stat.p98 - stat.p2);
-  };
-
-  const normalize = (value: number, [lo, hi]: [number, number]) =>
-    hi === lo ? 0 : Math.min(1, Math.max(0, (value - lo) / (hi - lo)));
-
-  const continuousStops = stopsFor(
-    colormaps,
-    params.colormap,
-    kind === "dem_elevation" ? "terrain" : isExpression ? "rdylgn" : "gray",
-  );
+  // Like the tiler: without an explicit colormap single-band output is grayscale.
+  const continuousStops = parseStops(stopsFor(colormaps, params.colormap, "gray"));
   const categories = (layer.categories ?? []).map((c) => hexToRgb(c.color_hex));
+  const composite =
+    !isExpression && (kind === "rgb_ortho" || kind === "multispectral") && bands.length >= 3;
+  const channels = composite ? [0, 1, 2].map((slot) => sampler(bands[slot], slot)) : [];
+  const singleBand = bands[0] ?? 1;
+  const single = sampler(singleBand, 0);
+  const hillshade = kind === "dem_elevation" && params.hillshade;
 
   const sunAz = ((params.azimuth - 90) * Math.PI) / 180;
-  const sunAlt = (params.altitude * Math.PI) / 180;
+  const sinAlt = Math.sin((params.altitude * Math.PI) / 180);
+  const cosAlt = Math.cos((params.altitude * Math.PI) / 180);
   const delta = 0.004;
+  const zScale = 6 * params.z_factor;
+  const elev = bandField(singleBand, phase);
 
   for (let row = 0; row < size; row += 1) {
     const lat = inverseMercatorY(yTop + ((row + 0.5) / size) * (yBottom - yTop));
     const v = (north - lat) / spanLat;
+    if (v < 0 || v > 1) continue;
     for (let col = 0; col < size; col += 1) {
       const lon = tile.west + ((col + 0.5) / size) * (tile.east - tile.west);
       const u = (lon - west) / spanLon;
+      if (u < 0 || u > 1) continue;
       const offset = (row * size + col) * 4;
-      if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+
+      if (composite) {
+        data[offset] = Math.round(channels[0](u, v) * 255);
+        data[offset + 1] = Math.round(channels[1](u, v) * 255);
+        data[offset + 2] = Math.round(channels[2](u, v) * 255);
+        data[offset + 3] = 255;
+        continue;
+      }
 
       let rgb: Rgb;
       if (kind === "categorical") {
         const f = field(u, v, phase);
         rgb = categories.length
           ? categories[Math.min(categories.length - 1, Math.floor(f * categories.length))]
-          : sampleStops(continuousStops, f);
+          : sampleRgbStops(continuousStops, f);
       } else if (isExpression) {
-        rgb = sampleStops(continuousStops, field(u, v, phase));
-      } else if ((kind === "rgb_ortho" || kind === "multispectral") && bands.length >= 3) {
-        rgb = [0, 1, 2].map((slot) =>
-          Math.round(normalize(bandValue(bands[slot], u, v), bandRange(bands[slot], slot)) * 255),
-        ) as Rgb;
+        rgb = sampleRgbStops(continuousStops, field(u, v, phase));
       } else {
-        const band = bands[0] ?? 1;
-        const t = normalize(bandValue(band, u, v), bandRange(band, 0));
-        rgb = sampleStops(continuousStops, t);
-        if (kind === "dem_elevation" && params.hillshade) {
-          const z = 6 * params.z_factor;
-          const elev = (du: number, dv: number) =>
-            field(u + du + band * 0.035, v + dv - band * 0.021, phase + band * 0.7);
-          const dzdx = (elev(delta, 0) - elev(-delta, 0)) * z;
-          const dzdy = (elev(0, delta) - elev(0, -delta)) * z;
+        rgb = sampleRgbStops(continuousStops, single(u, v));
+        if (hillshade) {
+          const dzdx = (elev(u + delta, v) - elev(u - delta, v)) * zScale;
+          const dzdy = (elev(u, v + delta) - elev(u, v - delta)) * zScale;
           const slope = Math.atan(Math.hypot(dzdx, dzdy) * 20);
           const aspect = Math.atan2(dzdy, -dzdx);
           const shade =
-            Math.sin(sunAlt) * Math.cos(slope) +
-            Math.cos(sunAlt) * Math.sin(slope) * Math.cos(sunAz - aspect);
+            sinAlt * Math.cos(slope) + cosAlt * Math.sin(slope) * Math.cos(sunAz - aspect);
           const k = 0.35 + 0.65 * Math.max(0, shade);
           rgb = [rgb[0] * k, rgb[1] * k, rgb[2] * k];
         }
