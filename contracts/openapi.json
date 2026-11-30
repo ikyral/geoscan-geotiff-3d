@@ -368,6 +368,17 @@
           "nodata": { "type": ["number", "null"] }
         }
       },
+      "ClassificationStep": {
+        "type": "object",
+        "description": "One rule the classifier evaluated. Decision ids in order: palette, discrete_values, rgb_uint8, single_band, elevation_signal, thermal_signal, index_range, multispectral. Informational ids: nir_rededge, alpha_mask.",
+        "required": ["id", "question", "passed", "evidence"],
+        "properties": {
+          "id": { "type": "string" },
+          "question": { "type": "string" },
+          "passed": { "type": "boolean" },
+          "evidence": { "type": "string" }
+        }
+      },
       "DatumShiftSource": {
         "type": "string",
         "enum": ["file", "default", "user", "none"],
@@ -506,6 +517,11 @@
               "datum_shift": {
                 "description": "Null when the CRS needs no datum shift or PROJ resolves it from the EPSG database.",
                 "oneOf": [{ "$ref": "#/components/schemas/DatumShift" }, { "type": "null" }]
+              },
+              "classification_trace": {
+                "type": "array",
+                "description": "Decision path of the classifier in evaluation order (empty on older servers).",
+                "items": { "$ref": "#/components/schemas/ClassificationStep" }
               }
             }
           }

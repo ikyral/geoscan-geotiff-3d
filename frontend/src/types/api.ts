@@ -109,6 +109,16 @@ export interface LayerDetail extends LayerSummary {
   default_render_params: RenderParams;
   /** Null when the CRS needs no datum shift; absent from servers older than the field. */
   datum_shift?: DatumShift | null;
+  /** Decision path of the classifier; absent or empty on older servers. */
+  classification_trace?: ClassificationStep[];
+}
+
+/** One rule the classifier evaluated: the question, its answer and the fact behind it. */
+export interface ClassificationStep {
+  id: string;
+  question: string;
+  passed: boolean;
+  evidence: string;
 }
 
 /**

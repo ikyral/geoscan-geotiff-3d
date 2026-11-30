@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from app.schemas import (
     BandStats,
     CategoryItem,
+    ClassificationStep,
     ComplexityTier,
     ContinuousSubKind,
     RasterKind,
@@ -84,6 +85,20 @@ class ClassificationResult:
     categories: list[CategoryItem] | None
     spectral_presets: list[SpectralPreset]
     default_render_params: RenderParams
+    trace: list[ClassificationStep] = field(default_factory=list)
+
+
+class _Trace:
+    """Collects the decision path so the UI can show why a raster got its kind."""
+
+    def __init__(self) -> None:
+        self.steps: list[ClassificationStep] = []
+
+    def add(self, step_id: str, question: str, passed: bool, evidence: str) -> bool:
+        self.steps.append(
+            ClassificationStep(id=step_id, question=question, passed=passed, evidence=evidence)
+        )
+        return passed
 
 
 def _as_float_nodata(nodata: float | str | None) -> float | None:
@@ -151,6 +166,30 @@ def _combined_text(display_name: str, descriptions: list[str | None]) -> str:
     return " ".join(parts)
 
 
+def _elevation_reason(
+    dtype: str,
+    nodata_val: float | None,
+    crs_wkt: str | None,
+    tags: dict[str, str],
+    text: str,
+) -> str | None:
+    """Why the single band looks like heights, or None when nothing points to a DEM."""
+    if dtype not in ("float32", "float64", "int16"):
+        return None
+    if nodata_val is not None and any(abs(nodata_val - s) < 1e-6 for s in _ELEV_NODATA_SENTINELS):
+        return f"{dtype}, nodata = {_format_num(nodata_val)}: так помечают пустоты в DEM"
+    if crs_wkt is not None:
+        upper_wkt = crs_wkt.upper()
+        if any(token in upper_wkt for token in ("VERT_CS", "VERTCRS", "VERTICALUNITS", "VERTICAL")):
+            return f"{dtype}, в CRS есть вертикальная система координат"
+    if any("vertical" in k.lower() for k in tags):
+        return f"{dtype}, в тегах указаны вертикальные единицы"
+    match = _ELEVATION_RE.search(text)
+    if match:
+        return f"{dtype}, в имени есть «{match.group(1)}»"
+    return None
+
+
 def _has_elevation_signal(
     dtype: str,
     nodata_val: float | None,
@@ -158,17 +197,7 @@ def _has_elevation_signal(
     tags: dict[str, str],
     text: str,
 ) -> bool:
-    if dtype not in ("float32", "float64", "int16"):
-        return False
-    if nodata_val is not None and any(abs(nodata_val - s) < 1e-6 for s in _ELEV_NODATA_SENTINELS):
-        return True
-    if crs_wkt is not None:
-        upper_wkt = crs_wkt.upper()
-        if any(token in upper_wkt for token in ("VERT_CS", "VERTCRS", "VERTICALUNITS", "VERTICAL")):
-            return True
-    if any("vertical" in k.lower() for k in tags):
-        return True
-    return bool(_ELEVATION_RE.search(text))
+    return _elevation_reason(dtype, nodata_val, crs_wkt, tags, text) is not None
 
 
 def _build_categories(
@@ -318,6 +347,7 @@ def _build_multispectral_presets(
     stats_by_idx: dict[int, BandStats],
     nodata_val: float | None,
     band_samples: np.ndarray | None = None,
+    trace: _Trace | None = None,
 ) -> tuple[list[SpectralPreset], RenderParams]:
     presets: list[SpectralPreset] = []
     n_bands = len(data_bands)
@@ -329,16 +359,26 @@ def _build_multispectral_presets(
         red = _find_band_by_keywords(data_bands, descriptions, ("red", "668")) or data_bands[2]
         kw_re = _find_band_by_keywords(data_bands, descriptions, ("rededge", "red edge", "717"))
         kw_nir = _find_band_by_keywords(data_bands, descriptions, ("nir", "840"))
+        question = "Какой канал NIR, а какой RedEdge?"
         if kw_re is not None and kw_nir is not None:
             re_band, nir = kw_re, kw_nir
+            evidence = f"по описаниям каналов: NIR = {nir}, RedEdge = {re_band}"
         else:
             # No band names: MicaSense cameras write B, G, R, NIR, RE, but photogrammetry
             # software often re-sorts by wavelength (B, G, R, RE, NIR). Decide from the data.
             detected = detect_nir_rededge(band_samples, red_pos=2, first_pos=3, second_pos=4)
             if detected is not None:
                 nir, re_band = data_bands[detected[0]], data_bands[detected[1]]
+                evidence = (
+                    f"NIR = канал {nir}, RedEdge = канал {re_band}: у растительности "
+                    f"(5 % пикселей с наибольшим отношением к Red) канал {nir} ярче канала "
+                    f"{re_band} в {detected[2]:.0%} случаев"
+                )
             else:
                 nir, re_band = data_bands[3], data_bands[4]
+                evidence = f"данных мало, принят порядок камеры MicaSense: NIR = {nir}"
+        if trace is not None:
+            trace.add("nir_rededge", question, True, evidence)
 
         rgb_bidx = [red, green, blue]
         cir_bidx = [nir, red, green]
@@ -671,12 +711,66 @@ def classify_raster(
     primary_band_sample: np.ndarray | None,
     band_samples: np.ndarray | None = None,
 ) -> ClassificationResult:
-    """Classify a GeoTIFF into the 5-class taxonomy and build default render parameters."""
+    """Classify a GeoTIFF into the 5-class taxonomy and build default render parameters.
+
+    The result carries the decision path (``trace``): every rule evaluated, in order.
+    """
+    trace = _Trace()
+    result = _classify(
+        data_bands=data_bands,
+        dtype=dtype,
+        has_colormap=has_colormap,
+        embedded_colormap=embedded_colormap,
+        nodata=nodata,
+        crs_wkt=crs_wkt,
+        tags=tags,
+        display_name=display_name,
+        descriptions=descriptions,
+        bands_stats=bands_stats,
+        primary_band_sample=primary_band_sample,
+        band_samples=band_samples,
+        trace=trace,
+    )
+    return replace(result, trace=trace.steps)
+
+
+def _plural_bands(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return f"{n} канал"
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return f"{n} канала"
+    return f"{n} каналов"
+
+
+def _classify(
+    *,
+    data_bands: list[int],
+    dtype: str,
+    has_colormap: bool,
+    embedded_colormap: dict[int, tuple[int, int, int, int]] | None,
+    nodata: float | str | None,
+    crs_wkt: str | None,
+    tags: dict[str, str],
+    display_name: str,
+    descriptions: list[str | None],
+    bands_stats: list[BandStats],
+    primary_band_sample: np.ndarray | None,
+    band_samples: np.ndarray | None,
+    trace: _Trace,
+) -> ClassificationResult:
     nodata_val = _as_float_nodata(nodata)
     stats_by_idx = {stat.band_index: stat for stat in bands_stats}
     text = _combined_text(display_name, descriptions)
     primary_band = data_bands[0]
     primary_stat = stats_by_idx.get(primary_band)
+
+    bands_text = f"{_plural_bands(len(data_bands))} данных, {dtype}"
+    trace.add(
+        "palette",
+        "Есть встроенная палитра (ColorMap)?",
+        has_colormap,
+        "палитра записана в файле" if has_colormap else "палитры нет",
+    )
 
     is_discrete_sample = False
     if (
@@ -689,7 +783,12 @@ def classify_raster(
         and primary_band_sample.size > 0
     ):
         unique_count = int(np.unique(np.rint(primary_band_sample).astype(np.int64)).size)
-        is_discrete_sample = 2 <= unique_count <= 32
+        is_discrete_sample = trace.add(
+            "discrete_values",
+            "Один целочисленный канал с 2–32 значениями (классы)?",
+            2 <= unique_count <= 32,
+            f"{unique_count} разных значений в выборке",
+        )
 
     # 1. Categorical
     if has_colormap or is_discrete_sample:
@@ -712,7 +811,12 @@ def classify_raster(
         )
 
     # 2. RGB Ortho (simple)
-    if len(data_bands) == 3 and dtype == "uint8":
+    if trace.add(
+        "rgb_uint8",
+        "Ровно 3 канала данных по 8 бит (обычный RGB)?",
+        len(data_bands) == 3 and dtype == "uint8",
+        bands_text,
+    ):
         return ClassificationResult(
             complexity_tier="simple",
             raster_kind="rgb_ortho",
@@ -731,9 +835,15 @@ def classify_raster(
         )
 
     # 3 & 4. Single-band DEM or Continuous (thermal / index / generic)
-    if len(data_bands) == 1:
+    if trace.add("single_band", "Один канал данных?", len(data_bands) == 1, bands_text):
         rescale_str = _format_single_rescale(primary_stat)
-        if _has_elevation_signal(dtype, nodata_val, crs_wkt, tags, text):
+        elevation_reason = _elevation_reason(dtype, nodata_val, crs_wkt, tags, text)
+        if trace.add(
+            "elevation_signal",
+            "Есть признаки модели высот?",
+            elevation_reason is not None,
+            elevation_reason or f"{dtype}, ни nodata, ни CRS, ни имя не указывают на высоты",
+        ):
             return ClassificationResult(
                 complexity_tier="medium",
                 raster_kind="dem_elevation",
@@ -754,28 +864,48 @@ def classify_raster(
                 ),
             )
 
-        is_thermal = bool(_THERMAL_RE.search(text)) or (
+        thermal_name = _THERMAL_RE.search(text)
+        thermal_range = (
             dtype == "uint16"
             and primary_stat is not None
             and primary_stat.valid_percent > 0.0
             and 2000.0 <= primary_stat.min <= 20000.0
             and primary_stat.max <= 30000.0
         )
-        if is_thermal:
+        if thermal_name:
+            thermal_evidence = f"в имени есть «{thermal_name.group(1)}»"
+        elif thermal_range and primary_stat is not None:
+            thermal_evidence = (
+                f"uint16 в диапазоне {_format_num(primary_stat.min)}…"
+                f"{_format_num(primary_stat.max)}, типичном для тепловизора"
+            )
+        else:
+            thermal_evidence = "ни имя, ни диапазон значений не похожи на тепловизор"
+        if trace.add(
+            "thermal_signal",
+            "Похоже на снимок тепловизора?",
+            bool(thermal_name) or thermal_range,
+            thermal_evidence,
+        ):
             sub_kind: ContinuousSubKind = "thermal"
             colormap = "inferno"
-        elif (
-            dtype in _FLOAT_DTYPES
-            and (
-                (
-                    primary_stat is not None
-                    and primary_stat.valid_percent > 0.0
-                    and primary_stat.min >= -1.05
-                    and primary_stat.max <= 1.05
-                )
-                or bool(_INDEX_RE.search(text))
+        elif trace.add(
+            "index_range",
+            "Значения в пределах −1…1 или имя индекса (NDVI и т. п.)?",
+            (
+                dtype in _FLOAT_DTYPES
+                and primary_stat is not None
+                and primary_stat.valid_percent > 0.0
+                and primary_stat.min >= -1.05
+                and primary_stat.max <= 1.05
             )
-        ) or bool(_INDEX_RE.search(text)):
+            or bool(_INDEX_RE.search(text)),
+            (
+                f"{dtype}, значения {_format_num(primary_stat.min)}…{_format_num(primary_stat.max)}"
+                if primary_stat is not None
+                else dtype
+            ),
+        ):
             sub_kind = "index"
             colormap = "rdylgn"
             if rescale_str is None:
@@ -802,6 +932,12 @@ def classify_raster(
         )
 
     # 5. Multispectral (complex)
+    trace.add(
+        "multispectral",
+        "Больше 3 каналов или 3 канала глубже 8 бит?",
+        True,
+        f"{bands_text}: каналы задают спектр, а не цвет",
+    )
     spectral_presets, default_render = _build_multispectral_presets(
         data_bands=data_bands,
         dtype=dtype,
@@ -810,6 +946,7 @@ def classify_raster(
         stats_by_idx=stats_by_idx,
         nodata_val=nodata_val,
         band_samples=band_samples,
+        trace=trace,
     )
     spectral_presets = [
         preset.model_copy(

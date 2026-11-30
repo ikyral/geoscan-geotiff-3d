@@ -87,6 +87,15 @@ class RenderParams(BaseModel):
     nodata: float | None = None
 
 
+class ClassificationStep(BaseModel):
+    """One rule the classifier evaluated: the question, its answer and the fact behind it."""
+
+    id: str
+    question: str
+    passed: bool
+    evidence: str
+
+
 class DatumShift(BaseModel):
     """Datum shift applied when reprojecting to WGS 84 (Helmert / TOWGS84 parameters)."""
 
@@ -147,6 +156,7 @@ class LayerDetail(LayerSummary):
     spectral_presets: list[SpectralPreset] = Field(default_factory=list)
     default_render_params: RenderParams
     datum_shift: DatumShift | None = None
+    classification_trace: list[ClassificationStep] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):

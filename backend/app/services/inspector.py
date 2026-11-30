@@ -16,7 +16,13 @@ from rasterio.enums import ColorInterp, MaskFlags, Resampling
 from rasterio.warp import transform_bounds
 from rasterio.windows import Window
 
-from app.schemas import BandStats, LayerDetail, LayerSource, ProcessingFlags
+from app.schemas import (
+    BandStats,
+    ClassificationStep,
+    LayerDetail,
+    LayerSource,
+    ProcessingFlags,
+)
 from app.services.classifier import classify_raster
 from app.services.datum import resolve_datum
 
@@ -620,6 +626,19 @@ def inspect_geotiff_header(
         band_samples=band_samples,
     )
 
+    trace = list(classification.trace)
+    if alpha_band is not None:
+        trace.append(
+            ClassificationStep(
+                id="alpha_mask",
+                question="Есть канал прозрачности?",
+                passed=True,
+                evidence=(
+                    f"канал {alpha_band} служит маской: не попадает ни в данные, ни в статистику"
+                ),
+            )
+        )
+
     flags = ProcessingFlags(
         is_bigtiff=is_bigtiff,
         is_cog_native=is_zero_copy,
@@ -670,6 +689,7 @@ def inspect_geotiff_header(
         spectral_presets=classification.spectral_presets,
         default_render_params=classification.default_render_params,
         datum_shift=datum.shift,
+        classification_trace=trace,
     )
 
 
