@@ -88,7 +88,7 @@ EXPRESSIONS: list[ExpressionPreset] = [
 ]
 
 
-@router.get("/presets", response_model=PresetsResponse)
+@router.get("/presets", response_model=PresetsResponse, operation_id="getPresets")
 async def get_presets() -> PresetsResponse:
     """Return available colormap palettes and spectral index formulas."""
     return PresetsResponse(colormaps=COLORMAPS, expressions=EXPRESSIONS)
