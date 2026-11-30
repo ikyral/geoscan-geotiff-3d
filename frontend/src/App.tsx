@@ -9,6 +9,7 @@ import type { GlobeLayerState, GlobeOutline } from "./components/GlobeViewer";
 import { LayerCatalog } from "./components/LayerCatalog";
 import { DEFAULT_VIEW_STATE } from "./components/layerView";
 import { MetadataPanel } from "./components/MetadataPanel";
+import { PerfOverlay } from "./components/PerfOverlay";
 import { StyleControls } from "./components/StyleControls";
 import { Toasts } from "./components/Toasts";
 import { UploadDropzone } from "./components/UploadDropzone";
@@ -210,6 +211,15 @@ export function App() {
             />
           </Suspense>
         </GlobeErrorBoundary>
+        <PerfOverlay
+          shown={globeLayers.filter((entry) => entry.visible).map((entry) => entry.layer)}
+          catalog={ws.layers}
+          details={ws.details}
+          renderParams={ws.renderParams}
+          mockMode={mockMode}
+          apiBaseUrl={apiClient.getBaseUrl()}
+          colormaps={colormapStops}
+        />
         <Toasts toasts={ws.toasts} onDismiss={ws.dismissToast} />
         <button
           type="button"

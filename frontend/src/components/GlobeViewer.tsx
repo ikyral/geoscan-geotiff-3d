@@ -26,6 +26,7 @@ import { apiClient, describeError, isAbortError } from "../api/client";
 import type { LayerDetail, PointQueryResponse, RenderParams } from "../types/api";
 import { formatCoordinates, formatNumber, pluralTiles } from "../utils/format";
 import { boundsContain } from "../utils/geo";
+import { observeTileResources, perfStore } from "../utils/perf";
 import { renderMockTile } from "../utils/mockTiles";
 import { buildTileUrlTemplate } from "../utils/tileUrl";
 import styles from "./GlobeViewer.module.css";
@@ -345,6 +346,12 @@ export function GlobeViewer({
       removeLogoLabel();
     });
 
+    // Performance overlay: frames actually drawn and tile downloads, measured by the browser.
+    const removeFrameCounter = viewer.scene.postRender.addEventListener(() =>
+      perfStore.recordFrame(performance.now()),
+    );
+    const stopObservingTiles = observeTileResources();
+
     const handler = new ScreenSpaceEventHandler(viewer.scene.canvas);
     handler.setInputAction(
       (click: ScreenSpaceEventHandler.PositionedEvent) => handleClickRef.current(click.position),
@@ -363,6 +370,8 @@ export function GlobeViewer({
       retiringRef.current = [];
       removeProgressListener();
       removeLogoLabel();
+      removeFrameCounter();
+      stopObservingTiles();
       handler.destroy();
       registry.clear();
       basemapLayerRef.current = null;
@@ -449,6 +458,7 @@ export function GlobeViewer({
       });
       collection.add(imagery);
       registry.set(layer.id, { imagery, key });
+      if (visible) perfStore.markLayerShown(layer.id, performance.now());
       if (current) {
         if (visible) {
           // A slider drag replaces the layer again before the last one loaded. Keep only the

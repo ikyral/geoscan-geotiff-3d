@@ -1,0 +1,59 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: var(--step--1);
+}
+
+/* The one big number on the overlay: everything else is a quiet table. */
+.fps {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.fpsValue {
+  min-width: 2ch;
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-ink);
+}
+
+.fpsLabel {
+  display: flex;
+  flex-direction: column;
+  font-weight: 600;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: 5px 6px 5px 0;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.table thead th {
+  color: var(--ink-faint);
+  font-weight: 400;
+}
+
+.name {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.sub {
+  display: block;
+  color: var(--ink-faint);
+}
