@@ -1,237 +1,252 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Component, lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 
 import { apiClient } from "./api/client";
 import styles from "./App.module.css";
-import { GlobeViewer } from "./components/GlobeViewer";
-import type { HealthResponse, LayerDetail, LayerSummary } from "./types/api";
+import ui from "./components/ui.module.css";
+import type { GlobeLayerState } from "./components/GlobeViewer";
+import { LayerCatalog } from "./components/LayerCatalog";
+import { DEFAULT_VIEW_STATE } from "./components/layerView";
+import { MetadataPanel } from "./components/MetadataPanel";
+import { StyleControls } from "./components/StyleControls";
+import { Toasts } from "./components/Toasts";
+import { UploadDropzone } from "./components/UploadDropzone";
+import { useLayerWorkspace } from "./hooks/useLayerWorkspace";
+import type { HealthResponse } from "./types/api";
+import { colormapLookup } from "./utils/colormap";
+import { PENDING_STATUSES, formatPercent } from "./utils/format";
+import { applyTheme, initialTheme, type Theme } from "./utils/theme";
 
-const TIER_LABEL: Record<LayerSummary["complexity_tier"], string> = {
-  simple: "Простой",
-  medium: "Средний",
-  complex: "Сложный",
-};
+// Cesium is ~4 MB of JavaScript: load it in parallel so the panels are usable right away.
+const GlobeViewer = lazy(() =>
+  import("./components/GlobeViewer").then((module) => ({ default: module.GlobeViewer })),
+);
 
-const KIND_LABEL: Record<LayerSummary["raster_kind"], string> = {
-  rgb_ortho: "RGB Ортофото",
-  dem_elevation: "ЦМР / Рельеф",
-  single_band_continuous: "Непрерывный 1-кан.",
-  categorical: "Категориальный",
-  multispectral: "Мультиспектр",
-};
+/** A failed chunk download (network, stale tab after a release) must not blank the whole page. */
+class GlobeErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    // Without WebGL the Viewer constructor throws: keep the real cause visible in the console.
+    console.error("3D globe failed", error);
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <p className={styles.globeLoading} role="alert">
+        Не удалось загрузить 3D-глобус. Обновите страницу.
+      </p>
+    );
+  }
+}
+
+function connectionStatus(
+  health: HealthResponse | null,
+  offline: boolean,
+  mockMode: boolean,
+): string {
+  if (health) {
+    return `${mockMode ? "Демо-данные" : "Сервер на связи"}, готово слоёв: ${health.layers_ready}`;
+  }
+  if (offline) return "Сервер не отвечает, переподключаюсь…";
+  return "Подключаюсь к серверу…";
 }
 
 export function App() {
   const [mockMode, setMockMode] = useState<boolean>(apiClient.isMockMode);
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [summaries, setSummaries] = useState<LayerSummary[]>([]);
-  const [selectedDetail, setSelectedDetail] = useState<LayerDetail | null>(null);
-  const [visibleMap, setVisibleMap] = useState<Record<string, boolean>>({});
-  const [flyTarget, setFlyTarget] = useState<LayerDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  /** Only matters below 1000 px, where the inspector is a drawer over the globe. */
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [theme, setTheme] = useState<Theme>(initialTheme);
 
-  const loadWorkspace = useCallback(async () => {
-    setError(null);
-    try {
-      const [h, list] = await Promise.all([apiClient.getHealth(), apiClient.listLayers()]);
-      setHealth(h);
-      setSummaries(list);
-      if (list.length > 0) {
-        const detail = await apiClient.getLayerDetail(list[0].id);
-        setSelectedDetail(detail);
-        setVisibleMap((prev) => ({ [detail.id]: true, ...prev }));
-      } else {
-        setSelectedDetail(null);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось подключиться к API");
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadWorkspace();
-  }, [loadWorkspace, mockMode]);
-
-  const handleSelectLayer = async (layerId: string) => {
-    try {
-      const detail = await apiClient.getLayerDetail(layerId);
-      setSelectedDetail(detail);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Ошибка загрузки деталей слоя");
-    }
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    applyTheme(next);
+    setTheme(next);
   };
+  const ws = useLayerWorkspace(mockMode);
 
-  const handleFlyTo = async (layerId: string) => {
-    try {
-      const detail = await apiClient.getLayerDetail(layerId);
-      setSelectedDetail(detail);
-      setVisibleMap((prev) => ({ ...prev, [layerId]: true }));
-      setFlyTarget(detail);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Ошибка перелёта к слою");
-    }
-  };
+  const colormaps = useMemo(() => ws.presets?.colormaps ?? [], [ws.presets]);
+  const colormapStops = useMemo(() => colormapLookup(colormaps), [colormaps]);
+
+  const globeLayers = useMemo<GlobeLayerState[]>(
+    () =>
+      ws.layers.flatMap((summary) => {
+        const layer = ws.details[summary.id];
+        const params = ws.renderParams[summary.id];
+        if (!layer || !params) return [];
+        const view = ws.viewState[summary.id] ?? DEFAULT_VIEW_STATE;
+        return [{ layer, params, visible: view.visible, opacity: view.opacity }];
+      }),
+    [ws.layers, ws.details, ws.renderParams, ws.viewState],
+  );
 
   const handleToggleMock = (checked: boolean) => {
     apiClient.setMockMode(checked);
     setMockMode(checked);
   };
 
-  const activeGlobeLayers = useMemo(() => {
-    if (!selectedDetail) return [];
-    return [
-      {
-        layer: selectedDetail,
-        visible: visibleMap[selectedDetail.id] ?? true,
-        opacity: 1,
-      },
-    ];
-  }, [selectedDetail, visibleMap]);
+  const selected = ws.selectedDetail;
+  const selectedParams = selected ? ws.renderParams[selected.id] : undefined;
 
   return (
     <div className={styles.shell}>
-      <header className={styles.topbar}>
-        <div className={styles.brand}>
-          <span className={styles.brandMark} aria-hidden="true">
-            3D
+      <aside className={styles.sidebar} aria-label="Каталог слоёв">
+        <header className={styles.brand}>
+          <span className={styles.wordmark}>
+            {/* A corner of a topographic sheet frame with its alternating minute segments. */}
+            <span className={styles.mark} aria-hidden="true" />
+            GeoScan 3D
           </span>
-          <h1 className={styles.brandTitle}>GeoScan 3D GIS</h1>
-          <span className={styles.brandSubtitle}>CesiumJS × COG Dynamic Tiler</span>
+          <button
+            type="button"
+            className={`${ui.btn} ${styles.themeToggle}`}
+            aria-pressed={theme === "dark"}
+            onClick={toggleTheme}
+          >
+            Тёмная тема
+          </button>
+        </header>
+        {/* Above the scroll area, so the error stays in sight when the list is scrolled. */}
+        {ws.error && (
+          <div className={styles.errorBanner} role="alert">
+            <span>{ws.error}</span>
+            <span className={styles.bannerActions}>
+              {(ws.offline || !ws.health) && (
+                <button type="button" className={ui.btn} onClick={() => void ws.retry()}>
+                  Повторить
+                </button>
+              )}
+              <button
+                type="button"
+                className={styles.bannerClose}
+                aria-label="Скрыть ошибку"
+                onClick={ws.dismissError}
+              >
+                ×
+              </button>
+            </span>
+          </div>
+        )}
+
+        <div className={styles.sidebarScroll}>
+          <LayerCatalog
+            layers={ws.layers}
+            viewState={ws.viewState}
+            selectedId={ws.selectedId}
+            rescanning={ws.rescanning}
+            loading={!ws.listLoaded}
+            offline={ws.offline}
+            deletingIds={ws.deletingIds}
+            // A new key per API mode unmounts the dropzone, which aborts a running upload.
+            upload={<UploadDropzone key={String(mockMode)} onUploaded={ws.handleUploaded} />}
+            onSelect={ws.selectLayer}
+            onToggleVisible={ws.toggleVisible}
+            onOpacityChange={ws.setOpacity}
+            onMove={ws.moveLayer}
+            onFlyTo={(id) => void ws.flyTo(id)}
+            onDelete={(id) => void ws.deleteLayer(id)}
+            onRescan={() => void ws.rescan()}
+            onRetry={() => void ws.retry()}
+          />
         </div>
 
-        <div className={styles.topbarActions}>
+        <footer className={styles.footer}>
+          <span className={styles.status} role="status">
+            <span
+              className={`${styles.statusDot} ${ws.health ? "" : styles.statusDotOffline}`}
+              aria-hidden="true"
+            />
+            {connectionStatus(ws.health, ws.offline, mockMode)}
+          </span>
           <label className={styles.mockToggle}>
             <input
               type="checkbox"
               checked={mockMode}
               onChange={(e) => handleToggleMock(e.target.checked)}
             />
-            <span>Mock API</span>
+            Демо без сервера
           </label>
-          <span className={styles.statusPill} role="status">
-            <span
-              className={`${styles.statusDot} ${health ? "" : styles.statusDotOffline}`}
-              aria-hidden="true"
+        </footer>
+      </aside>
+
+      <main className={styles.viewport} aria-label="3D-глобус">
+        <GlobeErrorBoundary>
+          <Suspense fallback={<p className={styles.globeLoading}>Загружаю 3D-глобус…</p>}>
+            <GlobeViewer
+              layers={globeLayers}
+              flyTarget={ws.flyTarget}
+              apiBaseUrl={apiClient.getBaseUrl()}
+              mockMode={mockMode}
+              colormaps={colormapStops}
             />
-            <span>
-              {health ? `${health.status} · слоёв: ${health.layers_ready}` : "Нет связи с API"}
-            </span>
-          </span>
-        </div>
-      </header>
+          </Suspense>
+        </GlobeErrorBoundary>
+        <Toasts toasts={ws.toasts} onDismiss={ws.dismissToast} />
+        <button
+          type="button"
+          className={`${ui.btn} ${styles.inspectorToggle}`}
+          aria-expanded={inspectorOpen}
+          aria-controls="inspector"
+          onClick={() => setInspectorOpen((open) => !open)}
+        >
+          Свойства слоя
+        </button>
+      </main>
 
-      <div className={styles.workspace}>
-        <aside className={styles.sidebar} aria-label="Каталог слоёв">
-          <div className={styles.sectionHeader}>
-            <h2 className={styles.sectionTitle}>Каталог GeoTIFF</h2>
-            <span className={styles.badgeCount}>{summaries.length}</span>
-          </div>
-
-          {error && (
-            <div className={styles.errorBanner} role="alert">
-              <strong>Ошибка:</strong> {error}
-            </div>
-          )}
-
-          <div className={styles.slotBox}>
-            <p className={styles.slotTitle}>Загрузка GeoTIFF (Зона Разработчика B)</p>
-            <span>Слот под компонент UploadDropzone (drag-and-drop и прогресс).</span>
-          </div>
-
-          <ul className={styles.layerList}>
-            {summaries.map((item) => {
-              const isSelected = selectedDetail?.id === item.id;
-              const tierClass =
-                item.complexity_tier === "simple"
-                  ? styles.tierSimple
-                  : item.complexity_tier === "medium"
-                    ? styles.tierMedium
-                    : styles.tierComplex;
-              return (
-                <li
-                  key={item.id}
-                  className={`${styles.layerCard} ${isSelected ? styles.layerCardSelected : ""}`}
-                  onClick={() => void handleSelectLayer(item.id)}
-                >
-                  <div className={styles.layerRow}>
-                    <span className={styles.layerName} title={item.name}>
-                      {item.name}
-                    </span>
-                    <button
-                      type="button"
-                      className={`${styles.btn} ${styles.btnPrimary}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleFlyTo(item.id);
-                      }}
-                    >
-                      Перелёт
-                    </button>
-                  </div>
-                  <div className={styles.layerMeta}>
-                    <span className={`${styles.tierBadge} ${tierClass}`}>
-                      {TIER_LABEL[item.complexity_tier]}
-                    </span>
-                    <span>{KIND_LABEL[item.raster_kind]}</span>
-                    <span className="tabular">{formatBytes(item.file_size_bytes)}</span>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </aside>
-
-        <main className={styles.viewport} aria-label="3D-глобус CesiumJS">
-          <GlobeViewer
-            layers={activeGlobeLayers}
-            flyToLayer={flyTarget}
-            apiBaseUrl={apiClient.getBaseUrl()}
-          />
-        </main>
-
-        <aside className={styles.inspector} aria-label="Свойства и рендеринг слоя">
-          <div className={styles.sectionHeader}>
-            <h2 className={styles.sectionTitle}>Параметры и метаданные</h2>
-          </div>
-
-          {selectedDetail ? (
-            <>
-              <dl className={styles.kvGrid}>
-                <dt>Класс</dt>
-                <dd>{KIND_LABEL[selectedDetail.raster_kind]}</dd>
-                <dt>Проекция</dt>
-                <dd>{selectedDetail.crs_name}</dd>
-                <dt>Размер</dt>
-                <dd>
-                  {selectedDetail.width} × {selectedDetail.height}
-                </dd>
-                <dt>Каналы / Тип</dt>
-                <dd>
-                  {selectedDetail.band_count} × {selectedDetail.dtype}
-                </dd>
-                <dt>Режим COG</dt>
-                <dd>
-                  {selectedDetail.processing_flags.is_zero_copy ? "Zero-Copy" : "Конвертация COG"}
-                </dd>
-              </dl>
-
-              <div className={styles.slotBox}>
-                <p className={styles.slotTitle}>StyleControls & MetadataPanel (Разработчик B)</p>
-                <span>
-                  Слот для адаптивных настроек: colormap, min/max, hillshade, каналы, NDVI, легенда.
-                </span>
-              </div>
-            </>
-          ) : (
-            <div className={styles.slotBox}>
-              <span>Выберите слой в каталоге или включите Mock API вверху справа.</span>
-            </div>
-          )}
-        </aside>
-      </div>
+      <aside
+        id="inspector"
+        className={`${styles.inspector} ${inspectorOpen ? styles.inspectorOpen : ""}`}
+        aria-label="Свойства слоя"
+      >
+        <button
+          type="button"
+          className={`${ui.iconBtn} ${styles.inspectorClose}`}
+          aria-label="Закрыть панель свойств"
+          onClick={() => setInspectorOpen(false)}
+        >
+          ×
+        </button>
+        {selected && selectedParams ? (
+          <>
+            <header className={styles.inspectorHeader}>
+              <h2 className={styles.inspectorTitle} title={selected.relative_path}>
+                {selected.name}
+              </h2>
+              <p className={styles.inspectorPath}>{selected.relative_path}</p>
+            </header>
+            {selected.status === "ready" ? (
+              <StyleControls
+                key={selected.id}
+                detail={selected}
+                params={selectedParams}
+                colormaps={colormaps}
+                expressionPresets={ws.presets?.expressions ?? []}
+                onChange={(params) => ws.updateRenderParams(selected.id, params)}
+              />
+            ) : (
+              <p className={styles.placeholder}>
+                {PENDING_STATUSES.has(selected.status)
+                  ? `Слой обрабатывается (${formatPercent(selected.progress)}). Настройки отображения появятся, когда обработка закончится.`
+                  : (selected.status_message ?? "Слой недоступен")}
+              </p>
+            )}
+            <MetadataPanel key={`meta-${selected.id}`} detail={selected} params={selectedParams} />
+          </>
+        ) : ws.selectedId ? (
+          <p className={styles.placeholder} aria-busy="true">
+            Загружаю сведения о слое…
+          </p>
+        ) : (
+          <p className={styles.placeholder}>
+            Выберите слой в списке слева, чтобы настроить его отображение и посмотреть сведения о
+            файле.
+          </p>
+        )}
+      </aside>
     </div>
   );
 }

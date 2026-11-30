@@ -1,0 +1,174 @@
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 14px 16px;
+  font-size: var(--step--1);
+  color: var(--ink-soft);
+}
+
+.empty p {
+  margin: 0;
+}
+
+/* Placeholder rows while the first list loads, shaped like real layer rows. */
+.skeleton {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skeleton li {
+  height: 58px;
+  border-bottom: 1px solid var(--rule);
+  background:
+    linear-gradient(var(--rule), var(--rule)) 16px 14px / 60% 12px no-repeat,
+    linear-gradient(var(--rule), var(--rule)) 40px 36px / 40% 9px no-repeat;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+/* One layer per row, like a layer tree in a desktop GIS. */
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 16px 10px 13px;
+  border-bottom: 1px solid var(--rule);
+  border-left: 3px solid transparent;
+}
+
+.item:hover {
+  background: var(--sheet);
+}
+
+.itemSelected,
+.itemSelected:hover {
+  border-left-color: var(--pine);
+  background: var(--sheet);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nameButton {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: var(--step-0);
+  font-weight: 500;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nameButton:hover {
+  color: var(--pine);
+}
+
+.itemSelected .nameButton {
+  font-weight: 600;
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 24px;
+  font-size: var(--step--1);
+  color: var(--ink-faint);
+}
+
+.tier {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.gauge {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.gauge > span {
+  width: 4px;
+  height: 10px;
+  border-radius: 1px;
+  background: var(--rule);
+}
+
+.gauge > .gaugeOn {
+  background: var(--ink-soft);
+}
+
+.pending {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 24px;
+  font-size: var(--step--1);
+  color: var(--ochre);
+}
+
+.pendingHeader {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.progress {
+  width: 100%;
+  height: 4px;
+  accent-color: var(--ochre);
+}
+
+.controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 0 2px 24px;
+}
+
+.opacity {
+  display: grid;
+  grid-template-columns: auto 1fr 36px;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--step--1);
+  color: var(--ink-soft);
+}
+
+.opacityValue {
+  text-align: right;
+  color: var(--ink);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

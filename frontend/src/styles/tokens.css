@@ -1,46 +1,76 @@
 :root {
+  color-scheme: light;
+
+  /* Map-sheet palette: grey-green paper, dark ink, pine accent from topographic forest tint. */
+  --paper: #eceeeb;
+  --sheet: #f8f9f7;
+  --ink: #1b2420;
+  --ink-soft: #4d5953;
+  /* 5.0:1 on paper: hints are small, they need AA contrast more than anything else. */
+  --ink-faint: #5c6761;
+  --rule: #d2d8d3;
+  --rule-strong: #a7b0aa;
+  /* Borders of inputs and buttons must reach 3:1 against the sheet (WCAG 1.4.11). */
+  --field-border: #7d8680;
+
+  --pine: #145c4b;
+  --pine-hover: #0f4a3c;
+  --pine-tint: #dbe8e2;
+  --on-pine: #f4f8f6;
+  --ochre: #94600a;
+  --brick: #a8321f;
+  --brick-tint: #f5e1dc;
+
+  --space: #0d1210;
+  --shadow: rgba(13, 18, 16, 0.35);
+
+  --font-sans: "Golos Text Variable", "Golos Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Sized for a 1280x720 projector, not only for a laptop at arm's length. */
+  --step--1: 12.5px;
+  --step-0: 14px;
+  --step-1: 16px;
+  --step-2: 19px;
+
+  accent-color: var(--pine);
+  scrollbar-color: var(--rule-strong) transparent;
+}
+
+/* Night survey tablet: spruce-slate panels around the dark globe, the same pine accent lifted
+   so it stays readable. Every pair below keeps WCAG AA contrast. */
+:root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-canvas: #0b121c;
-  --bg-panel: #111c2b;
-  --bg-elevated: #17263a;
-  --bg-hover: #1d3048;
+  --paper: #1b2420;
+  --sheet: #232e29;
+  --ink: #e2e8e4;
+  --ink-soft: #b4bfb9;
+  --ink-faint: #96a39c;
+  --rule: #34413b;
+  --rule-strong: #4b5953;
+  --field-border: #6f7d76;
 
-  --border-subtle: #283c54;
-  --border-strong: #3c587a;
+  --pine: #6cc19f;
+  --pine-hover: #86d1b2;
+  --pine-tint: #203a30;
+  --on-pine: #10201a;
+  --ochre: #dcaa4e;
+  --brick: #f2927d;
+  --brick-tint: #3b2420;
 
-  --text-primary: #eef4fa;
-  --text-secondary: #a8bbd0;
-  --text-muted: #7a92ad;
-
-  --accent-primary: #38bdf8;
-  --accent-primary-text: #061826;
-  --accent-amber: #f59e0b;
-  --accent-green: #34d399;
-  --accent-rose: #fb7185;
-
-  --scrollbar-track: #0d1622;
-  --scrollbar-thumb: #3b5370;
-
-  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
-
-  accent-color: var(--accent-primary);
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  --shadow: rgba(0, 0, 0, 0.55);
 }
 
 @supports not (scrollbar-color: auto) {
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-  }
-
-  ::-webkit-scrollbar-track {
-    background: var(--scrollbar-track);
+    width: 8px;
+    height: 8px;
   }
 
   ::-webkit-scrollbar-thumb {
-    background: var(--scrollbar-thumb);
+    background: var(--rule-strong);
+    border-radius: 4px;
   }
 }
 
@@ -58,10 +88,10 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background-color: var(--bg-canvas);
-  color: var(--text-primary);
+  background-color: var(--paper);
+  color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--step-0);
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
@@ -76,7 +106,7 @@ select {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid var(--pine);
   outline-offset: 2px;
 }
 
