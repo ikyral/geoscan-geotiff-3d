@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     max_raster_pixels: int = Field(default=2_500_000_000, ge=1024)
     worker_concurrency: int = Field(default=2, ge=1, le=16)
     tile_cache_size: int = Field(default=512, ge=0)
+    tile_png_compress_level: int = Field(default=1, ge=0, le=9)
 
     cors_origins: str = Field(default="http://localhost:5173,http://localhost:8080")
 
