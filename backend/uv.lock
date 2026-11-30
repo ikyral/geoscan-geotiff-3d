@@ -174,8 +174,10 @@ name = "geoscan-geotiff-backend"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "cachetools" },
     { name = "fastapi" },
     { name = "morecantile" },
+    { name = "numexpr" },
     { name = "numpy" },
     { name = "pillow" },
     { name = "pydantic" },
@@ -199,8 +201,10 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cachetools", specifier = ">=5.5.0" },
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "morecantile", specifier = ">=6.1.0" },
+    { name = "numexpr", specifier = ">=2.10.0" },
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "pillow", specifier = ">=11.0.0" },
     { name = "pydantic", specifier = ">=2.10.0" },
