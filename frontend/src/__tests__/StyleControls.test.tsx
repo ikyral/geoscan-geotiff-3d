@@ -277,3 +277,40 @@ describe("StyleControls for every raster kind", () => {
     expect(screen.queryByText(/должно быть меньше/)).not.toBeInTheDocument();
   });
 });
+
+describe("StyleControls with parameters changed from outside", () => {
+  it("adopts the new parameters instead of writing its stale draft back", async () => {
+    const detail = layerOf("multispectral");
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <StyleControls
+        detail={detail}
+        params={detail.default_render_params}
+        colormaps={MOCK_PRESETS.colormaps}
+        expressionPresets={MOCK_PRESETS.expressions}
+        onChange={onChange}
+        debounceMs={10}
+      />,
+    );
+    const ndvi = {
+      ...detail.default_render_params,
+      bidx: null,
+      expression: "(b5-b3)/(b5+b3)",
+      rescale: "-0.03,0.36",
+      colormap: "rdylgn",
+    };
+    rerender(
+      <StyleControls
+        detail={detail}
+        params={ndvi}
+        colormaps={MOCK_PRESETS.colormaps}
+        expressionPresets={MOCK_PRESETS.expressions}
+        onChange={onChange}
+        debounceMs={10}
+      />,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "NDVI" })).toHaveAttribute("aria-pressed", "true");
+  });
+});
