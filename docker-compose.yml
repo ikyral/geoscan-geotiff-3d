@@ -1,0 +1,43 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    environment:
+      INPUT_DIR: ${INPUT_DIR:-/data/input}
+      STORAGE_DIR: ${STORAGE_DIR:-/data/storage}
+      MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-10240}
+      MAX_RASTER_PIXELS: ${MAX_RASTER_PIXELS:-2500000000}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      TILE_CACHE_SIZE: ${TILE_CACHE_SIZE:-512}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:8080}
+      GDAL_CACHEMAX: ${GDAL_CACHEMAX:-512}
+      GDAL_NUM_THREADS: ${GDAL_NUM_THREADS:-ALL_CPUS}
+      VSI_CACHE: ${VSI_CACHE:-TRUE}
+    volumes:
+      - ./tiff:/data/input:ro
+      - geoscan_storage:/data/storage
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+        VITE_API_MOCK: ${VITE_API_MOCK:-false}
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  geoscan_storage:

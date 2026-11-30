@@ -1,0 +1,514 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "GeoScan 3D GeoTIFF API",
+    "version": "0.1.0",
+    "description": "REST and dynamic XYZ tile contract for browser 3D GeoTIFF visualization in CesiumJS."
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Service health check",
+        "responses": {
+          "200": {
+            "description": "Service status",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HealthResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/presets": {
+      "get": {
+        "operationId": "getPresets",
+        "summary": "Available colormaps and spectral index presets",
+        "responses": {
+          "200": {
+            "description": "Colormaps and expression presets",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PresetsResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/layers": {
+      "get": {
+        "operationId": "listLayers",
+        "summary": "List catalogued GeoTIFF layers",
+        "responses": {
+          "200": {
+            "description": "Array of layer summaries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/LayerSummary" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/layers/{layer_id}": {
+      "get": {
+        "operationId": "getLayerDetail",
+        "summary": "Get full metadata, stats, and default render parameters for a layer",
+        "parameters": [
+          { "name": "layer_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Detailed layer metadata",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LayerDetail" }
+              }
+            }
+          },
+          "404": { "description": "Layer not found" }
+        }
+      },
+      "delete": {
+        "operationId": "deleteLayer",
+        "summary": "Delete an uploaded layer (preloaded layers return 403)",
+        "parameters": [
+          { "name": "layer_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "204": { "description": "Layer deleted" },
+          "403": { "description": "Preloaded layers cannot be deleted" },
+          "404": { "description": "Layer not found" }
+        }
+      }
+    },
+    "/api/layers/upload": {
+      "post": {
+        "operationId": "uploadLayers",
+        "summary": "Stream-upload one or more GeoTIFF files",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["files"],
+                "properties": {
+                  "files": {
+                    "type": "array",
+                    "items": { "type": "string", "format": "binary" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted for inspection and optional COG conversion",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/UploadResponse" }
+              }
+            }
+          },
+          "400": { "description": "Invalid file extension, magic bytes, or unreadable raster" },
+          "413": { "description": "Upload exceeds MAX_UPLOAD_SIZE_MB" }
+        }
+      }
+    },
+    "/api/layers/rescan": {
+      "post": {
+        "operationId": "rescanInputDirectory",
+        "summary": "Trigger a rescan of INPUT_DIR for preloaded GeoTIFF files",
+        "responses": {
+          "200": {
+            "description": "Rescan summary",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RescanResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/layers/{layer_id}/point": {
+      "get": {
+        "operationId": "queryLayerPoint",
+        "summary": "Inspect raw band values or expression result at a WGS84 coordinate",
+        "parameters": [
+          { "name": "layer_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "lon", "in": "query", "required": true, "schema": { "type": "number" } },
+          { "name": "lat", "in": "query", "required": true, "schema": { "type": "number" } },
+          { "name": "expression", "in": "query", "required": false, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sampled pixel values",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PointQueryResponse" }
+              }
+            }
+          },
+          "404": { "description": "Layer not found or coordinate outside bounds" }
+        }
+      }
+    },
+    "/api/layers/{layer_id}/preview.png": {
+      "get": {
+        "operationId": "getLayerPreview",
+        "summary": "Get a thumbnail PNG preview of the layer",
+        "parameters": [
+          { "name": "layer_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "max_size", "in": "query", "required": false, "schema": { "type": "integer", "default": 256 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "PNG preview image",
+            "content": { "image/png": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "404": { "description": "Layer not found" }
+        }
+      }
+    },
+    "/tiles/{layer_id}/{z}/{x}/{y}.png": {
+      "get": {
+        "operationId": "getLayerTile",
+        "summary": "Render dynamic 256x256 WebMercatorQuad PNG tile",
+        "parameters": [
+          { "name": "layer_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "z", "in": "path", "required": true, "schema": { "type": "integer" } },
+          { "name": "x", "in": "path", "required": true, "schema": { "type": "integer" } },
+          { "name": "y", "in": "path", "required": true, "schema": { "type": "integer" } },
+          { "name": "bidx", "in": "query", "required": false, "schema": { "type": "string" } },
+          { "name": "expression", "in": "query", "required": false, "schema": { "type": "string" } },
+          { "name": "rescale", "in": "query", "required": false, "schema": { "type": "string" } },
+          { "name": "colormap", "in": "query", "required": false, "schema": { "type": "string" } },
+          { "name": "hillshade", "in": "query", "required": false, "schema": { "type": "boolean" } },
+          { "name": "azimuth", "in": "query", "required": false, "schema": { "type": "number", "default": 315.0 } },
+          { "name": "altitude", "in": "query", "required": false, "schema": { "type": "number", "default": 45.0 } },
+          { "name": "z_factor", "in": "query", "required": false, "schema": { "type": "number", "default": 1.0 } },
+          { "name": "resampling", "in": "query", "required": false, "schema": { "$ref": "#/components/schemas/ResamplingMethod" } },
+          { "name": "nodata", "in": "query", "required": false, "schema": { "type": "number" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "256x256 PNG tile (transparent PNG when outside dataset bounds)",
+            "content": { "image/png": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "404": { "description": "Layer not found" }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ComplexityTier": {
+        "type": "string",
+        "enum": ["simple", "medium", "complex"]
+      },
+      "RasterKind": {
+        "type": "string",
+        "enum": ["rgb_ortho", "dem_elevation", "single_band_continuous", "categorical", "multispectral"]
+      },
+      "ContinuousSubKind": {
+        "type": "string",
+        "enum": ["elevation", "thermal", "index", "generic"]
+      },
+      "LayerStatus": {
+        "type": "string",
+        "enum": ["queued", "scanning", "converting", "ready", "error"]
+      },
+      "LayerSource": {
+        "type": "string",
+        "enum": ["preloaded", "uploaded"]
+      },
+      "ResamplingMethod": {
+        "type": "string",
+        "enum": ["nearest", "bilinear", "cubic"]
+      },
+      "ProcessingFlags": {
+        "type": "object",
+        "required": [
+          "is_bigtiff",
+          "is_cog_native",
+          "is_zero_copy",
+          "needs_cog_conversion",
+          "needs_reprojection",
+          "is_custom_crs",
+          "has_alpha",
+          "has_nodata",
+          "has_colormap"
+        ],
+        "properties": {
+          "is_bigtiff": { "type": "boolean" },
+          "is_cog_native": { "type": "boolean" },
+          "is_zero_copy": { "type": "boolean" },
+          "needs_cog_conversion": { "type": "boolean" },
+          "needs_reprojection": { "type": "boolean" },
+          "is_custom_crs": { "type": "boolean" },
+          "has_alpha": { "type": "boolean" },
+          "has_nodata": { "type": "boolean" },
+          "has_colormap": { "type": "boolean" }
+        }
+      },
+      "BandStats": {
+        "type": "object",
+        "required": [
+          "band_index",
+          "description",
+          "color_interp",
+          "min",
+          "max",
+          "mean",
+          "std",
+          "p2",
+          "p98",
+          "valid_percent",
+          "histogram_counts",
+          "histogram_bins"
+        ],
+        "properties": {
+          "band_index": { "type": "integer" },
+          "description": { "type": ["string", "null"] },
+          "color_interp": { "type": "string" },
+          "min": { "type": "number" },
+          "max": { "type": "number" },
+          "mean": { "type": "number" },
+          "std": { "type": "number" },
+          "p2": { "type": "number" },
+          "p98": { "type": "number" },
+          "valid_percent": { "type": "number" },
+          "histogram_counts": { "type": "array", "items": { "type": "integer" } },
+          "histogram_bins": { "type": "array", "items": { "type": "number" } }
+        }
+      },
+      "CategoryItem": {
+        "type": "object",
+        "required": ["value", "label", "color_hex", "pixel_percent"],
+        "properties": {
+          "value": { "type": "integer" },
+          "label": { "type": "string" },
+          "color_hex": { "type": "string" },
+          "pixel_percent": { "type": ["number", "null"] }
+        }
+      },
+      "SpectralPreset": {
+        "type": "object",
+        "required": ["id", "name", "mode", "bidx", "expression", "rescale", "colormap"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "mode": { "type": "string", "enum": ["rgb", "expression"] },
+          "bidx": { "type": ["array", "null"], "items": { "type": "integer" } },
+          "expression": { "type": ["string", "null"] },
+          "rescale": { "type": ["string", "null"] },
+          "colormap": { "type": ["string", "null"] }
+        }
+      },
+      "RenderParams": {
+        "type": "object",
+        "required": [
+          "bidx",
+          "expression",
+          "rescale",
+          "colormap",
+          "hillshade",
+          "azimuth",
+          "altitude",
+          "z_factor",
+          "resampling",
+          "nodata"
+        ],
+        "properties": {
+          "bidx": { "type": ["array", "null"], "items": { "type": "integer" } },
+          "expression": { "type": ["string", "null"] },
+          "rescale": { "type": ["string", "null"] },
+          "colormap": { "type": ["string", "null"] },
+          "hillshade": { "type": "boolean", "default": false },
+          "azimuth": { "type": "number", "default": 315.0 },
+          "altitude": { "type": "number", "default": 45.0 },
+          "z_factor": { "type": "number", "default": 1.0 },
+          "resampling": { "$ref": "#/components/schemas/ResamplingMethod" },
+          "nodata": { "type": ["number", "null"] }
+        }
+      },
+      "LayerSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "relative_path",
+          "source",
+          "status",
+          "status_message",
+          "progress",
+          "complexity_tier",
+          "raster_kind",
+          "sub_kind",
+          "bounds_wgs84",
+          "width",
+          "height",
+          "band_count",
+          "dtype",
+          "crs_name",
+          "file_size_bytes",
+          "processing_time_ms",
+          "created_at",
+          "tile_url_template",
+          "preview_url"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "relative_path": { "type": "string" },
+          "source": { "$ref": "#/components/schemas/LayerSource" },
+          "status": { "$ref": "#/components/schemas/LayerStatus" },
+          "status_message": { "type": ["string", "null"] },
+          "progress": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "complexity_tier": { "$ref": "#/components/schemas/ComplexityTier" },
+          "raster_kind": { "$ref": "#/components/schemas/RasterKind" },
+          "sub_kind": { "type": ["string", "null"], "enum": ["elevation", "thermal", "index", "generic", null] },
+          "bounds_wgs84": {
+            "type": ["array", "null"],
+            "minItems": 4,
+            "maxItems": 4,
+            "items": { "type": "number" }
+          },
+          "width": { "type": "integer" },
+          "height": { "type": "integer" },
+          "band_count": { "type": "integer" },
+          "dtype": { "type": "string" },
+          "crs_name": { "type": "string" },
+          "file_size_bytes": { "type": "integer" },
+          "processing_time_ms": { "type": ["number", "null"] },
+          "created_at": { "type": "string", "format": "date-time" },
+          "tile_url_template": { "type": "string" },
+          "preview_url": { "type": "string" }
+        }
+      },
+      "LayerDetail": {
+        "allOf": [
+          { "$ref": "#/components/schemas/LayerSummary" },
+          {
+            "type": "object",
+            "required": [
+              "min_zoom",
+              "max_zoom",
+              "gsd_meters",
+              "crs_epsg",
+              "crs_wkt",
+              "cog_size_bytes",
+              "data_bands",
+              "alpha_band",
+              "nodata",
+              "processing_flags",
+              "bands_stats",
+              "categories",
+              "spectral_presets",
+              "default_render_params"
+            ],
+            "properties": {
+              "min_zoom": { "type": "integer" },
+              "max_zoom": { "type": "integer" },
+              "gsd_meters": { "type": ["number", "null"] },
+              "crs_epsg": { "type": ["integer", "null"] },
+              "crs_wkt": { "type": ["string", "null"] },
+              "cog_size_bytes": { "type": ["integer", "null"] },
+              "data_bands": { "type": "array", "items": { "type": "integer" } },
+              "alpha_band": { "type": ["integer", "null"] },
+              "nodata": { "type": ["number", "string", "null"] },
+              "processing_flags": { "$ref": "#/components/schemas/ProcessingFlags" },
+              "bands_stats": { "type": "array", "items": { "$ref": "#/components/schemas/BandStats" } },
+              "categories": {
+                "type": ["array", "null"],
+                "items": { "$ref": "#/components/schemas/CategoryItem" }
+              },
+              "spectral_presets": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/SpectralPreset" }
+              },
+              "default_render_params": { "$ref": "#/components/schemas/RenderParams" }
+            }
+          }
+        ]
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["status", "version", "gdal_version", "layers_ready"],
+        "properties": {
+          "status": { "type": "string" },
+          "version": { "type": "string" },
+          "gdal_version": { "type": "string" },
+          "layers_ready": { "type": "integer" }
+        }
+      },
+      "ColormapPreset": {
+        "type": "object",
+        "required": ["id", "name", "category", "stops"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "category": { "type": "string", "enum": ["sequential", "diverging", "terrain"] },
+          "stops": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "ExpressionPreset": {
+        "type": "object",
+        "required": ["id", "name", "formula_template", "default_colormap", "default_rescale"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "formula_template": { "type": "string" },
+          "default_colormap": { "type": "string" },
+          "default_rescale": { "type": "string" }
+        }
+      },
+      "PresetsResponse": {
+        "type": "object",
+        "required": ["colormaps", "expressions"],
+        "properties": {
+          "colormaps": { "type": "array", "items": { "$ref": "#/components/schemas/ColormapPreset" } },
+          "expressions": { "type": "array", "items": { "$ref": "#/components/schemas/ExpressionPreset" } }
+        }
+      },
+      "UploadResponse": {
+        "type": "object",
+        "required": ["layers"],
+        "properties": {
+          "layers": { "type": "array", "items": { "$ref": "#/components/schemas/LayerSummary" } }
+        }
+      },
+      "RescanResponse": {
+        "type": "object",
+        "required": ["discovered", "already_indexed", "queued_for_cog"],
+        "properties": {
+          "discovered": { "type": "integer" },
+          "already_indexed": { "type": "integer" },
+          "queued_for_cog": { "type": "integer" }
+        }
+      },
+      "PointQueryResponse": {
+        "type": "object",
+        "required": ["layer_id", "lon", "lat", "band_values", "expression_value", "category_label"],
+        "properties": {
+          "layer_id": { "type": "string" },
+          "lon": { "type": "number" },
+          "lat": { "type": "number" },
+          "band_values": { "type": "object", "additionalProperties": { "type": ["number", "null"] } },
+          "expression_value": { "type": ["number", "null"] },
+          "category_label": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

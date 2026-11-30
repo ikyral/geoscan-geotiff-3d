@@ -1,0 +1,47 @@
+[project]
+name = "geoscan-geotiff-backend"
+version = "0.1.0"
+description = "FastAPI + COG + dynamic XYZ tiler backend for 3D GeoTIFF visualization in CesiumJS"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "python-multipart>=0.0.12",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.6.0",
+    "numpy>=2.0.0",
+    "rasterio>=1.4.2",
+    "rio-tiler>=7.2.0",
+    "rio-cogeo>=5.3.0",
+    "morecantile>=6.1.0",
+    "pyproj>=3.7.0",
+    "Pillow>=11.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "httpx>=0.28.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+plugins = ["pydantic.mypy"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -22,7 +22,71 @@
 2. **Скорость обработки** входных данных и их непосредственный рендеринг.
 3. Поддержка приложением **разных типов** GeoTIFF и способа их **классификации** - от простого к сложному.
 
-## Результат работы 
+## Результат работы
 
 1. Доклад о проделанном ресерче и защита выбранных технологий.
 2. Демонстрация работы приложения.
+
+---
+
+## Архитектура и быстрый запуск
+
+Решение построено на гибридной архитектуре **Zero-Copy / Cloud Optimized GeoTIFF (COG) + динамический XYZ-тайлер (`FastAPI` + `rasterio`/`rio-tiler`/`rio-cogeo`) + `CesiumJS`** без необходимости платного токена Cesium Ion.
+
+Подробное обоснование технологий, таксономия классификации GeoTIFF и схемы потоков данных описаны в [docs/architecture.md](docs/architecture.md), а замороженный API-контракт — в [contracts/openapi.json](contracts/openapi.json).
+
+### Запуск одной командой (Docker Compose)
+
+1. Поместите исходные GeoTIFF-файлы в папку `tiff/` (папка монтируется в контейнер в режиме только для чтения `:ro`).
+2. Запустите сборку и контейнеры:
+   ```bash
+   docker compose up --build
+   ```
+3. Откройте приложение в браузере:
+   - **Веб-интерфейс (3D-ГИС):** http://localhost:8080
+   - **API и Swagger-документация:** http://localhost:8000/docs
+
+### Независимая локальная разработка
+
+#### Backend (`backend/`)
+Требуется Python 3.12 и [uv](https://docs.astral.sh/uv/):
+```bash
+cd backend
+uv sync
+INPUT_DIR=../tiff STORAGE_DIR=../storage uv run uvicorn app.main:app --reload --port 8000
+```
+Проверки качества и тесты:
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy app
+uv run pytest -v
+```
+
+#### Frontend (`frontend/`)
+Требуется Node.js 22+:
+```bash
+cd frontend
+npm install
+# Для автономной работы на моках из contracts/examples без запущенного бэкенда:
+VITE_API_MOCK=true npm run dev
+# Для работы с локальным бэкендом на :8000:
+npm run dev
+```
+Проверки качества и сборка:
+```bash
+npm run lint
+npm run format:check
+npm run typecheck
+npm test
+npm run build
+```
+
+### Структура репозитория
+
+- `contracts/` — замороженная OpenAPI-схема и эталонные JSON-примеры
+- `backend/` — FastAPI-сервис инспекции, классификации, COG-подготовки и тайлинга
+- `frontend/` — React + TypeScript + Vite + CesiumJS клиент
+- `docs/architecture.md` — документация архитектуры и таксономии
+- `AGENTS.md` — правила параллельной работы команды и команды валидации
+- `tiff/` — локальный каталог предзагруженных GeoTIFF (игнорируется Git)

@@ -1,0 +1,39 @@
+# GeoTIFF input data & local hackathon assets (never commit multi-GB rasters)
+tiff/*
+!tiff/.gitkeep
+task/
+.agents/
+
+# Runtime storage & databases
+data/
+storage/
+*.db
+*.db-shm
+*.db-wal
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/coverage/
+*.tsbuildinfo
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
