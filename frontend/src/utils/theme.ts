@@ -12,8 +12,10 @@ export function initialTheme(): Theme {
   }
 }
 
-export function applyTheme(theme: Theme): void {
+/** `remember: false` on start: only an explicit choice of the viewer is stored. */
+export function applyTheme(theme: Theme, { remember = true }: { remember?: boolean } = {}): void {
   document.documentElement.dataset.theme = theme;
+  if (!remember) return;
   try {
     localStorage.setItem(THEME_STORAGE_KEY, theme);
   } catch {

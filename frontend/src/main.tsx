@@ -7,8 +7,8 @@ import App from "./App";
 import "./styles/tokens.css";
 import { applyTheme, initialTheme } from "./utils/theme";
 
-// Before the first render, so the page never flashes in the other theme.
-applyTheme(initialTheme());
+// index.html already set it before the stylesheets; repeat in case that inline script was blocked.
+applyTheme(initialTheme(), { remember: false });
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

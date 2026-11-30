@@ -24,30 +24,8 @@
 }
 
 .wordmark {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
   font-size: var(--step-1);
   font-weight: 650;
-  letter-spacing: -0.01em;
-}
-
-/* 18 px corner of the sheet frame: two dark-light segments per side. */
-.mark {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-  border: 1px solid var(--ink);
-  background:
-    repeating-linear-gradient(90deg, var(--ink) 0 4px, transparent 4px 8px) top left / 100% 4px
-      no-repeat,
-    repeating-linear-gradient(180deg, var(--ink) 0 4px, transparent 4px 8px) top left / 4px 100%
-      no-repeat;
-}
-
-.themeToggle[aria-pressed="true"] {
-  border-color: var(--pine);
-  color: var(--pine);
 }
 
 .sidebarScroll {
@@ -76,7 +54,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--pine);
+  background: var(--accent);
   flex-shrink: 0;
 }
 
@@ -133,12 +111,14 @@
   display: grid;
   place-items: center;
   margin: 0;
-  color: var(--rule-strong);
+  /* The globe area is dark in both themes: a theme token would vanish in one of them. */
+  color: #b3b3b3;
   font-size: var(--step-0);
 }
 
 .placeholder {
   margin: 0;
+  overflow-wrap: anywhere;
   padding: 16px;
   font-size: var(--step-0);
   color: var(--ink-soft);
@@ -154,6 +134,12 @@
   background: var(--brick-tint);
   color: var(--brick);
   font-size: var(--step--1);
+}
+
+/* A long file name without spaces must wrap, not push the buttons out of the sidebar. */
+.errorBanner > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .bannerActions {
@@ -199,7 +185,7 @@
     width: min(340px, 92vw);
     z-index: 10;
     display: none;
-    box-shadow: -4px 0 16px var(--shadow);
+    border-left: 1px solid var(--rule-strong);
   }
 
   .inspector.inspectorOpen {
@@ -212,7 +198,7 @@
     top: 52px;
     right: 12px;
     z-index: 3;
-    box-shadow: 0 1px 3px var(--shadow);
+    border-color: var(--rule-strong);
   }
 
   .inspector .inspectorClose {

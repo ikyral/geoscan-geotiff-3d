@@ -60,13 +60,13 @@
   height: auto;
 }
 
+/* The stretched range is information, so it stays: a plain gray band behind the bars. */
 .stretch {
-  fill: var(--pine-tint);
+  fill: var(--rule);
 }
 
-/* Bars in the button color: the histogram reads as part of the same controls. */
 .bar {
-  fill: var(--pine);
+  fill: var(--ink-soft);
 }
 
 .baseline {

@@ -1,7 +1,7 @@
 /* Under the basemap picker, clear of the point HUD (bottom left) and tile warnings (bottom right). */
 .stack {
   position: absolute;
-  top: 60px;
+  top: 100px;
   left: 12px;
   display: flex;
   flex-direction: column;
@@ -18,19 +18,15 @@
   gap: 8px;
   padding: 8px 8px 8px 10px;
   border-radius: 4px;
-  border-left: 3px solid var(--pine);
+  border: 1px solid var(--rule-strong);
   background: var(--paper);
-  box-shadow: 0 1px 3px rgba(13, 18, 16, 0.35);
   color: var(--ink);
   font-size: var(--step--1);
   line-height: 1.35;
   pointer-events: auto;
-  animation: toast-in 160ms ease-out;
 }
 
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
+.toast > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

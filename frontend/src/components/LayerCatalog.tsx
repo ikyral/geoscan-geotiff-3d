@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type { ComplexityTier, LayerSummary } from "../types/api";
 import {
@@ -83,6 +83,10 @@ export function LayerCatalog({
 }: LayerCatalogProps) {
   const [query, setQuery] = useState("");
   const [tier, setTier] = useState<TierFilter>("all");
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const nameButtonsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  /** Where keyboard focus goes once a deleted card is gone: its neighbour, or the search field. */
+  const focusAfterDeleteRef = useRef<{ deleted: string; next: string | null } | null>(null);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -95,6 +99,14 @@ export function LayerCatalog({
     );
   }, [layers, query, tier]);
 
+  useEffect(() => {
+    const pending = focusAfterDeleteRef.current;
+    if (!pending || layers.some((l) => l.id === pending.deleted)) return;
+    focusAfterDeleteRef.current = null;
+    const next = pending.next ? nameButtonsRef.current.get(pending.next) : undefined;
+    (next ?? searchRef.current)?.focus();
+  }, [layers]);
+
   const deleteButton = (layer: LayerSummary) => {
     const deleting = deletingIds.includes(layer.id);
     return (
@@ -104,7 +116,11 @@ export function LayerCatalog({
         aria-label={`Удалить слой ${layer.name}`}
         disabled={deleting}
         onClick={() => {
-          if (window.confirm(`Удалить слой «${layer.name}»?`)) onDelete(layer.id);
+          if (!window.confirm(`Удалить слой «${layer.name}»?`)) return;
+          const index = filtered.findIndex((l) => l.id === layer.id);
+          const neighbour = filtered[index + 1] ?? filtered[index - 1] ?? null;
+          focusAfterDeleteRef.current = { deleted: layer.id, next: neighbour?.id ?? null };
+          onDelete(layer.id);
         }}
       >
         {deleting ? "Удаляю…" : "Удалить"}
@@ -164,6 +180,7 @@ export function LayerCatalog({
         {upload}
 
         <input
+          ref={searchRef}
           type="search"
           className={ui.input}
           placeholder="Найти по имени или пути"
@@ -211,6 +228,10 @@ export function LayerCatalog({
                   onChange={(e) => onToggleVisible(layer.id, e.target.checked)}
                 />
                 <button
+                  ref={(el) => {
+                    if (el) nameButtonsRef.current.set(layer.id, el);
+                    else nameButtonsRef.current.delete(layer.id);
+                  }}
                   type="button"
                   className={styles.nameButton}
                   title={layer.relative_path}

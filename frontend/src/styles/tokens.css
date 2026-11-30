@@ -1,28 +1,28 @@
 :root {
   color-scheme: light;
 
-  /* Map-sheet palette: grey-green paper, dark ink, pine accent from topographic forest tint. */
-  --paper: #eceeeb;
-  --sheet: #f8f9f7;
-  --ink: #1b2420;
-  --ink-soft: #4d5953;
-  /* 5.0:1 on paper: hints are small, they need AA contrast more than anything else. */
-  --ink-faint: #5c6761;
-  --rule: #d2d8d3;
-  --rule-strong: #a7b0aa;
+  /* Geoscan colors: white and orange. Grays are neutral, without a tint. */
+  --paper: #ffffff;
+  --sheet: #f4f4f4;
+  --ink: #141414;
+  --ink-soft: #4d4d4d;
+  /* 5.2:1 on the sheet: hints are small, they need AA contrast more than anything else. */
+  --ink-faint: #666666;
+  --rule: #e3e3e3;
+  --rule-strong: #bdbdbd;
   /* Borders of inputs and buttons must reach 3:1 against the sheet (WCAG 1.4.11). */
-  --field-border: #7d8680;
+  --field-border: #8c8c8c;
 
-  --pine: #145c4b;
-  --pine-hover: #0f4a3c;
-  --pine-tint: #dbe8e2;
-  --on-pine: #f4f8f6;
-  --ochre: #94600a;
+  /* Orange fill with black text: 6.9:1. White text on it would be 3:1, below AA. */
+  --accent: #f26b1d;
+  --accent-hover: #e35a0b;
+  --on-accent: #000000;
+  /* Orange for text and focus rings on white: the fill orange is only 3:1 there. */
+  --accent-ink: #b84300;
   --brick: #a8321f;
-  --brick-tint: #f5e1dc;
+  --brick-tint: #fbe9e5;
 
-  --space: #0d1210;
-  --shadow: rgba(13, 18, 16, 0.35);
+  --space: #000000;
 
   --font-sans: "Golos Text Variable", "Golos Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -33,33 +33,29 @@
   --step-1: 16px;
   --step-2: 19px;
 
-  accent-color: var(--pine);
+  accent-color: var(--accent);
   scrollbar-color: var(--rule-strong) transparent;
 }
 
-/* Night survey tablet: spruce-slate panels around the dark globe, the same pine accent lifted
-   so it stays readable. Every pair below keeps WCAG AA contrast. */
+/* Black and orange. The orange is bright enough here to serve as text too (7.3:1 on black). */
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --paper: #1b2420;
-  --sheet: #232e29;
-  --ink: #e2e8e4;
-  --ink-soft: #b4bfb9;
-  --ink-faint: #96a39c;
-  --rule: #34413b;
-  --rule-strong: #4b5953;
-  --field-border: #6f7d76;
+  --paper: #000000;
+  --sheet: #161616;
+  --ink: #ededed;
+  --ink-soft: #b3b3b3;
+  --ink-faint: #949494;
+  --rule: #262626;
+  --rule-strong: #3d3d3d;
+  --field-border: #808080;
 
-  --pine: #6cc19f;
-  --pine-hover: #86d1b2;
-  --pine-tint: #203a30;
-  --on-pine: #10201a;
-  --ochre: #dcaa4e;
+  --accent: #ff6a13;
+  --accent-hover: #ff8a3d;
+  --on-accent: #000000;
+  --accent-ink: #ff6a13;
   --brick: #f2927d;
-  --brick-tint: #3b2420;
-
-  --shadow: rgba(0, 0, 0, 0.55);
+  --brick-tint: #2a1512;
 }
 
 @supports not (scrollbar-color: auto) {
@@ -106,7 +102,7 @@ select {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible {
-  outline: 2px solid var(--pine);
+  outline: 2px solid var(--accent-ink);
   outline-offset: 2px;
 }
 
@@ -119,6 +115,8 @@ select:focus-visible {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    /* An infinite 0.01 ms animation would flicker every frame instead of standing still. */
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }

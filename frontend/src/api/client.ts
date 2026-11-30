@@ -22,6 +22,18 @@ export type UploadProgressHandler = (fraction: number) => void;
 
 export const OFFLINE_MESSAGE = "Нет связи с сервером";
 const UPLOAD_CANCELLED = "Загрузка отменена";
+const BAD_RESPONSE = "Сервер вернул некорректный ответ";
+
+/**
+ * A backend that accepted the connection but hangs (GDAL stuck on a broken file) would keep
+ * polling and reconnect timers waiting forever: their "one request at a time" guard never clears.
+ */
+export const REQUEST_TIMEOUT_MS = 30_000;
+
+/** The caller cancelled the request itself: nothing to report to the user. */
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
 
 /**
  * The backend cannot be used: network failure, or any 5xx. A proxy in front of a stopped
@@ -72,8 +84,8 @@ export class ApiClient {
   private mockPipelineStep: Map<string, number> = new Map();
 
   constructor(options?: { baseUrl?: string; mockMode?: boolean }) {
-    const envBase = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "";
-    const envMock = (import.meta.env.VITE_API_MOCK as string | undefined) === "true";
+    const envBase = import.meta.env.VITE_API_BASE_URL ?? "";
+    const envMock = import.meta.env.VITE_API_MOCK === "true";
     this.baseUrl = (options?.baseUrl ?? envBase).replace(/\/+$/, "");
     this.mockMode = options?.mockMode ?? envMock;
     this.mockStore = structuredClone(MOCK_LAYERS);
@@ -92,10 +104,32 @@ export class ApiClient {
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const callerSignal = init?.signal ?? undefined;
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, REQUEST_TIMEOUT_MS);
+    const forwardAbort = () => controller.abort();
+    if (callerSignal?.aborted) controller.abort();
+    callerSignal?.addEventListener("abort", forwardAbort, { once: true });
+    try {
+      return await this.send<T>(path, { ...init, signal: controller.signal }, () => timedOut);
+    } finally {
+      window.clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", forwardAbort);
+    }
+  }
+
+  private async send<T>(path: string, init: RequestInit, timedOut: () => boolean): Promise<T> {
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}${path}`, init);
-    } catch {
+    } catch (err) {
+      if (timedOut()) throw new ApiError(0, "Сервер не ответил за 30 секунд");
+      // A cancelled request is the caller's decision, not a lost connection.
+      if (isAbortError(err)) throw err;
       // fetch rejects only on network failures, with an English browser message.
       throw new ApiError(0, OFFLINE_MESSAGE);
     }
@@ -115,7 +149,7 @@ export class ApiClient {
       return (await response.json()) as T;
     } catch {
       // An HTML page instead of JSON: the proxy answered with index.html, not the backend.
-      throw new ApiError(response.status, "Сервер вернул некорректный ответ");
+      throw new ApiError(response.status, BAD_RESPONSE);
     }
   }
 
@@ -221,14 +255,28 @@ export class ApiClient {
       };
       xhr.onload = () => {
         const body: unknown = xhr.response;
-        if (xhr.status >= 200 && xhr.status < 300 && body) {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          // An HTML fallback page parses to null, a foreign JSON has no list: both are unusable.
+          if (!Array.isArray((body as Partial<UploadResponse> | null)?.layers)) {
+            reject(new ApiError(xhr.status, BAD_RESPONSE));
+            return;
+          }
           onProgress?.(1);
           resolve(body as UploadResponse);
           return;
         }
         reject(new ApiError(xhr.status, extractDetail(body) ?? `HTTP ${xhr.status}`));
       };
-      xhr.onerror = () => reject(new ApiError(0, `${OFFLINE_MESSAGE}: загрузка прервана`));
+      // The backend rejects an oversized file by its Content-Length and closes the socket while
+      // the browser is still sending: that arrives here as a network error, not as a 413.
+      xhr.onerror = () =>
+        reject(
+          new ApiError(
+            0,
+            "Загрузка прервана: сервер закрыл соединение. Возможно, файл больше допустимого " +
+              "размера или сервер недоступен.",
+          ),
+        );
       xhr.onabort = () => reject(new ApiError(0, UPLOAD_CANCELLED));
       if (signal?.aborted) {
         reject(new ApiError(0, UPLOAD_CANCELLED));

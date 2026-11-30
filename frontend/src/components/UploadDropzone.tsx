@@ -19,6 +19,20 @@ interface UploadDropzoneProps {
 
 const TIFF_EXTENSION = /\.tiff?$/i;
 
+/** Backend default `MAX_UPLOAD_SIZE_MB=10240` (MiB); nginx allows the same 10G. */
+export const MAX_UPLOAD_BYTES = 10240 * 1024 * 1024;
+
+const BUSY_NOTICE = "Дождитесь окончания текущей загрузки или отмените её.";
+
+/** Why a file is refused before upload, or `null` when it may go to the server. */
+function rejectReason(file: File): string | null {
+  if (!TIFF_EXTENSION.test(file.name)) return "допускаются только .tif / .tiff";
+  // The server would answer only after the whole file was streamed to it.
+  if (file.size > MAX_UPLOAD_BYTES) return "больше 10 ГБ, сервер такой файл не примет";
+  if (file.size === 0) return "файл пустой";
+  return null;
+}
+
 const UPLOAD_ERROR: Record<number, string> = {
   400: "Файл повреждён или это не GeoTIFF.",
   413: "Файл слишком большой для сервера: допускается до 10 ГБ.",
@@ -57,10 +71,17 @@ export function UploadDropzone({
 
   const handleFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
-    if (files.length === 0 || uploading) return;
-    const accepted = files.filter((f) => TIFF_EXTENSION.test(f.name));
-    const rejected = files.filter((f) => !TIFF_EXTENSION.test(f.name));
-    const nextErrors = rejected.map((f) => `«${f.name}»: допускаются только .tif / .tiff`);
+    if (files.length === 0) return;
+    // The ref, not `uploading`: a second drop can arrive before React re-renders the zone.
+    if (abortRef.current) {
+      setNotice(BUSY_NOTICE);
+      return;
+    }
+    const accepted = files.filter((f) => rejectReason(f) === null);
+    const nextErrors = files.flatMap((f) => {
+      const reason = rejectReason(f);
+      return reason ? [`«${f.name}»: ${reason}`] : [];
+    });
     setErrors(nextErrors);
     setNotice(null);
     if (accepted.length === 0) {
@@ -85,6 +106,7 @@ export function UploadDropzone({
       }
     } finally {
       abortRef.current = null;
+      setNotice((prev) => (prev === BUSY_NOTICE ? null : prev));
       setProgress(null);
       if (inputRef.current) inputRef.current.value = "";
     }

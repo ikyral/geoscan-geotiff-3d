@@ -18,9 +18,10 @@ import {
 } from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 
-import { apiClient } from "../api/client";
+import { apiClient, describeError, isAbortError } from "../api/client";
 import type { LayerDetail, PointQueryResponse, RenderParams } from "../types/api";
 import { formatCoordinates, formatNumber, pluralTiles } from "../utils/format";
+import { boundsContain } from "../utils/geo";
 import { renderMockTile } from "../utils/mockTiles";
 import { buildTileUrlTemplate } from "../utils/tileUrl";
 import styles from "./GlobeViewer.module.css";
@@ -31,6 +32,8 @@ export interface GlobeLayerState {
   visible: boolean;
   opacity: number;
   params: RenderParams;
+  /** Loaded from demo data: tiles are painted in the browser, never requested from the server. */
+  mock: boolean;
 }
 
 export interface FlyTarget {
@@ -48,7 +51,7 @@ interface GlobeViewerProps {
   colormaps: Record<string, string[]>;
 }
 
-type BasemapId = "osm" | "carto-light" | "carto-dark";
+type BasemapId = "osm" | "topo" | "osm-dim";
 
 /** Failed tile counts are pushed to React at most this often, not once per tile. */
 const TILE_ERROR_FLUSH_MS = 300;
@@ -57,40 +60,41 @@ const TILE_ERROR_FLUSH_MS = 300;
 const RETIRE_FALLBACK_MS = 4000;
 
 const OSM_CREDIT = "© участники OpenStreetMap";
-const CARTO_CREDIT = `${OSM_CREDIT} © CARTO`;
 
-const BASEMAPS: Array<{ id: BasemapId; label: string; create: () => ImageryProvider }> = [
+const createOsm = () =>
+  new OpenStreetMapImageryProvider({
+    url: "https://tile.openstreetmap.org/",
+    maximumLevel: 19,
+    credit: OSM_CREDIT,
+  });
+
+/**
+ * Only basemaps that need no API key (Carto now answers "API KEY REQUIRED" tiles). The dark
+ * variant is OSM dimmed by Cesium itself, so the dark theme does not depend on another server.
+ */
+const BASEMAPS: Array<{
+  id: BasemapId;
+  label: string;
+  create: () => ImageryProvider;
+  options?: ConstructorParameters<typeof ImageryLayer>[1];
+}> = [
+  { id: "osm", label: "OpenStreetMap", create: createOsm },
   {
-    id: "osm",
-    label: "OpenStreetMap",
+    id: "topo",
+    label: "Топографическая",
     create: () =>
-      new OpenStreetMapImageryProvider({
-        url: "https://tile.openstreetmap.org/",
-        maximumLevel: 19,
-        credit: OSM_CREDIT,
+      new UrlTemplateImageryProvider({
+        url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+        subdomains: ["a", "b", "c"],
+        maximumLevel: 17,
+        credit: `${OSM_CREDIT}, SRTM © OpenTopoMap (CC-BY-SA)`,
       }),
   },
   {
-    id: "carto-light",
-    label: "Carto, светлая",
-    create: () =>
-      new UrlTemplateImageryProvider({
-        url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
-        subdomains: ["a", "b", "c", "d"],
-        maximumLevel: 19,
-        credit: CARTO_CREDIT,
-      }),
-  },
-  {
-    id: "carto-dark",
-    label: "Carto, тёмная",
-    create: () =>
-      new UrlTemplateImageryProvider({
-        url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-        subdomains: ["a", "b", "c", "d"],
-        maximumLevel: 19,
-        credit: CARTO_CREDIT,
-      }),
+    id: "osm-dim",
+    label: "OpenStreetMap, приглушённая",
+    create: createOsm,
+    options: { brightness: 0.45, contrast: 1.2, saturation: 0.25, gamma: 1.1 },
   },
 ];
 
@@ -104,15 +108,20 @@ interface HudState {
 }
 
 function containsPoint(layer: LayerDetail, lon: number, lat: number): boolean {
-  if (!layer.bounds_wgs84) return false;
-  const [west, south, east, north] = layer.bounds_wgs84;
-  return lon >= west && lon <= east && lat >= south && lat <= north;
+  return layer.bounds_wgs84 !== null && boundsContain(layer.bounds_wgs84, lon, lat);
+}
+
+/** Esc typed into a form field belongs to that field, not to the overlays. */
+function isTypingTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName))
+  );
 }
 
 function createLayerProvider(
-  { layer, params }: GlobeLayerState,
+  { layer, params, mock }: GlobeLayerState,
   tileUrl: string,
-  mockMode: boolean,
   colormapsRef: { current: Record<string, string[]> },
 ): UrlTemplateImageryProvider {
   const [west, south, east, north] = layer.bounds_wgs84 ?? [-180, -90, 180, 90];
@@ -123,7 +132,7 @@ function createLayerProvider(
     maximumLevel: Math.min(24, layer.max_zoom),
     tileDiscardPolicy: new NeverTileDiscardPolicy(),
   });
-  if (mockMode) {
+  if (mock) {
     // No tiler in mock mode: draw tiles procedurally instead of fetching the URL template.
     provider.requestImage = (x, y, level) => {
       const rect = provider.tilingScheme.tileXYToRectangle(x, y, level);
@@ -167,6 +176,8 @@ export function GlobeViewer({
   const [tileErrors, setTileErrors] = useState<Record<string, number>>({});
   const tileErrorCountsRef = useRef<Record<string, number>>({});
   const tileErrorTimerRef = useRef<number | null>(null);
+  /** Warnings the user closed: they stay closed until the layer gets new render parameters. */
+  const dismissedTileErrorsRef = useRef<Set<string>>(new Set());
 
   const setTileErrorCount = (id: string, count: number | null) => {
     const counts = { ...tileErrorCountsRef.current };
@@ -246,11 +257,21 @@ export function GlobeViewer({
         }
       })
       .catch((err: unknown) => {
-        if (seq === querySeqRef.current) {
-          const message = err instanceof Error ? err.message : "Ошибка запроса значения";
+        if (seq === querySeqRef.current && !isAbortError(err)) {
+          const message = describeError(err, "Не удалось получить значение в точке");
           setHud((prev) => prev && { ...prev, loading: false, error: message });
         }
       });
+  };
+
+  /** Keyboard route to the point query: Enter asks for the value under the screen center. */
+  const onGlobeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.target !== event.currentTarget) return;
+    const canvas = viewerRef.current?.scene.canvas;
+    if (!canvas) return;
+    event.preventDefault();
+    handleClickRef.current(new Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2));
   };
 
   useEffect(() => {
@@ -279,7 +300,7 @@ export function GlobeViewer({
       msaaSamples: 1,
     });
     viewerRef.current = viewer;
-    viewer.scene.backgroundColor = Color.fromCssColorString("#0d1210");
+    viewer.scene.backgroundColor = Color.fromCssColorString("#000000");
     const removeProgressListener = viewer.scene.globe.tileLoadProgressEvent.addEventListener(
       (queued: number) => {
         setTilesLoading(queued > 0);
@@ -290,6 +311,14 @@ export function GlobeViewer({
     // Cesium has no localization: translate the only visible caption of the credit bar.
     const expandLink = viewer.bottomContainer.querySelector(".cesium-credit-expand-link");
     if (expandLink) expandLink.textContent = "Источники данных";
+    // The engine logo is an image link without alt text: a screen reader would read nothing.
+    // It appears with the first frame, not with the viewer.
+    const removeLogoLabel = viewer.scene.postRender.addEventListener(() => {
+      const logo = viewer.bottomContainer.querySelector(".cesium-credit-logoContainer a");
+      if (!logo) return;
+      logo.setAttribute("aria-label", "CesiumJS, движок глобуса");
+      removeLogoLabel();
+    });
 
     const handler = new ScreenSpaceEventHandler(viewer.scene.canvas);
     handler.setInputAction(
@@ -299,12 +328,16 @@ export function GlobeViewer({
 
     const registry = imageryMapRef.current;
     return () => {
+      // The answer would land in an unmounted component: let the server stop reading.
+      pointAbortRef.current?.abort();
+      pointAbortRef.current = null;
       if (tileErrorTimerRef.current !== null) window.clearTimeout(tileErrorTimerRef.current);
       tileErrorTimerRef.current = null;
       if (retireTimerRef.current !== null) window.clearTimeout(retireTimerRef.current);
       retireTimerRef.current = null;
       retiringRef.current = [];
       removeProgressListener();
+      removeLogoLabel();
       handler.destroy();
       registry.clear();
       basemapLayerRef.current = null;
@@ -334,7 +367,7 @@ export function GlobeViewer({
     if (basemapLayerRef.current) {
       viewer.imageryLayers.remove(basemapLayerRef.current, true);
     }
-    const imagery = new ImageryLayer(config.create());
+    const imagery = new ImageryLayer(config.create(), config.options);
     viewer.imageryLayers.add(imagery, 0);
     basemapLayerRef.current = imagery;
     viewer.scene.requestRender();
@@ -365,7 +398,7 @@ export function GlobeViewer({
     for (const entry of renderable) {
       const { layer, visible, opacity, params } = entry;
       const tileUrl = buildTileUrlTemplate(layer.id, params, apiBaseUrl);
-      const key = mockMode ? `mock|${tileUrl}|${colormapsVersion}` : tileUrl;
+      const key = entry.mock ? `mock|${tileUrl}|${colormapsVersion}` : tileUrl;
       const current = registry.get(layer.id);
 
       if (current && current.key === key) {
@@ -377,17 +410,14 @@ export function GlobeViewer({
       if (!current && !visible) continue;
 
       const categorical = layer.raster_kind === "categorical";
-      const imagery = new ImageryLayer(
-        createLayerProvider(entry, tileUrl, mockMode, colormapsRef),
-        {
-          alpha: opacity,
-          show: visible,
-          ...(categorical && {
-            magnificationFilter: TextureMagnificationFilter.NEAREST,
-            minificationFilter: TextureMinificationFilter.NEAREST,
-          }),
-        },
-      );
+      const imagery = new ImageryLayer(createLayerProvider(entry, tileUrl, colormapsRef), {
+        alpha: opacity,
+        show: visible,
+        ...(categorical && {
+          magnificationFilter: TextureMagnificationFilter.NEAREST,
+          minificationFilter: TextureMinificationFilter.NEAREST,
+        }),
+      });
       collection.add(imagery);
       registry.set(layer.id, { imagery, key });
       if (current) {
@@ -413,10 +443,12 @@ export function GlobeViewer({
       }
       // New render parameters may fix the problem: count failures of this provider afresh.
       setTileErrorCountRef.current(layer.id, null);
+      dismissedTileErrorsRef.current.delete(layer.id);
       let failed = 0;
       imagery.imageryProvider.errorEvent.addEventListener(() => {
         // Late answers for a replaced or removed layer must not resurrect its warning.
         if (registry.get(layer.id)?.imagery !== imagery) return;
+        if (dismissedTileErrorsRef.current.has(layer.id)) return;
         failed += 1;
         setTileErrorCountRef.current(layer.id, failed);
       });
@@ -459,7 +491,7 @@ export function GlobeViewer({
     }
     // Opacity, visibility and order changes do not trigger a frame by themselves.
     viewer.scene.requestRender();
-  }, [layers, apiBaseUrl, mockMode, colormapsVersion, flushRetiring]);
+  }, [layers, apiBaseUrl, colormapsVersion, flushRetiring]);
 
   useEffect(() => {
     const viewer = viewerRef.current;
@@ -475,7 +507,14 @@ export function GlobeViewer({
 
   return (
     <div className={styles.root}>
-      <div ref={containerRef} className={styles.canvas} />
+      <div
+        ref={containerRef}
+        className={styles.canvas}
+        tabIndex={0}
+        role="application"
+        aria-label="3D-глобус. Enter: значение в точке в центре экрана"
+        onKeyDown={onGlobeKeyDown}
+      />
 
       <label className={styles.basemap}>
         <span className={ui.hint}>Подложка</span>
@@ -508,7 +547,10 @@ export function GlobeViewer({
                 type="button"
                 className={ui.iconBtn}
                 aria-label="Скрыть предупреждение"
-                onClick={() => setTileErrorCount(id, null)}
+                onClick={() => {
+                  dismissedTileErrorsRef.current.add(id);
+                  setTileErrorCount(id, null);
+                }}
               >
                 ×
               </button>
@@ -518,7 +560,7 @@ export function GlobeViewer({
         {tilesLoading && <span className={styles.tilesBadge}>Загружаю тайлы…</span>}
       </div>
 
-      {hud && <PointHud hud={hud} onClose={closeHud} />}
+      {hud && <PointHud hud={hud} onClose={closeHud} returnFocus={containerRef} />}
     </div>
   );
 }
@@ -529,14 +571,31 @@ function bandName(key: string): string {
   return match ? `Канал ${match[1]}` : key;
 }
 
-function PointHud({ hud, onClose }: { hud: HudState; onClose: () => void }) {
+function PointHud({
+  hud,
+  onClose,
+  returnFocus,
+}: {
+  hud: HudState;
+  onClose: () => void;
+  returnFocus: { current: HTMLElement | null };
+}) {
+  const rootRef = useRef<HTMLElement | null>(null);
+  // Closing from the keyboard must not drop focus onto <body>: go back to the globe.
+  const close = useCallback(() => {
+    const root = rootRef.current;
+    const focusInside = root !== null && root.contains(document.activeElement);
+    onClose();
+    if (focusInside) returnFocus.current?.focus({ preventScroll: true });
+  }, [onClose, returnFocus]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !isTypingTarget(event.target)) close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [close]);
 
   const category = hud.result?.category_label
     ? hud.layer?.categories?.find((c) => c.label === hud.result?.category_label)
@@ -544,10 +603,10 @@ function PointHud({ hud, onClose }: { hud: HudState; onClose: () => void }) {
   const bandEntries = Object.entries(hud.result?.band_values ?? {});
 
   return (
-    <aside className={styles.hud} aria-label="Значение в точке" aria-live="polite">
+    <aside ref={rootRef} className={styles.hud} aria-label="Значение в точке" aria-live="polite">
       <div className={styles.hudHeader}>
         <span className={styles.hudTitle}>Значение в точке</span>
-        <button type="button" className={ui.iconBtn} aria-label="Закрыть" onClick={onClose}>
+        <button type="button" className={ui.iconBtn} aria-label="Закрыть" onClick={close}>
           ×
         </button>
       </div>

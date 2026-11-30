@@ -9,7 +9,7 @@
   height: 100%;
 }
 
-/* Overlays are small paper slips on top of the globe, same material as the side panels. */
+/* Overlays on the globe: panel background with a thin border. */
 .basemap {
   position: absolute;
   top: 12px;
@@ -20,7 +20,7 @@
   padding: 6px 8px 6px 10px;
   border-radius: 4px;
   background: var(--paper);
-  box-shadow: 0 1px 3px var(--shadow);
+  border: 1px solid var(--rule-strong);
   z-index: 2;
 }
 
@@ -28,15 +28,16 @@
   width: auto;
 }
 
+/* Under the basemap picker: in the top right corner it covered the picker on narrow globes. */
 .mockBadge {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  top: 60px;
+  left: 12px;
   padding: 5px 10px;
   border-radius: 4px;
   background: var(--paper);
-  box-shadow: 0 1px 3px var(--shadow);
-  color: var(--ochre);
+  border: 1px solid var(--rule-strong);
+  color: var(--ink-soft);
   font-size: var(--step--1);
   z-index: 2;
 }
@@ -61,20 +62,29 @@
   gap: 8px;
   padding: 8px 8px 8px 10px;
   border-radius: 4px;
-  border-left: 3px solid var(--brick);
   background: var(--paper);
-  box-shadow: 0 1px 3px var(--shadow);
+  border: 1px solid var(--brick);
   color: var(--ink);
   font-size: var(--step--1);
   line-height: 1.35;
   pointer-events: auto;
 }
 
+.tileError > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Cesium's "Источники данных" dialog has z-index 1 and would open under the overlays. */
+.root :global(.cesium-credit-lightbox-overlay) {
+  z-index: 5;
+}
+
 .tilesBadge {
   padding: 5px 10px;
   border-radius: 4px;
   background: var(--paper);
-  box-shadow: 0 1px 3px var(--shadow);
+  border: 1px solid var(--rule-strong);
   color: var(--ink-soft);
   font-size: var(--step--1);
 }
@@ -92,7 +102,7 @@
   padding: 10px 12px 12px;
   border-radius: 4px;
   background: var(--paper);
-  box-shadow: 0 2px 10px var(--shadow);
+  border: 1px solid var(--rule-strong);
   z-index: 3;
 }
 

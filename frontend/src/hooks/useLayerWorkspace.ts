@@ -69,6 +69,12 @@ export function useLayerWorkspace(mockMode: boolean) {
   /** False until the first list arrives after a start or an API mode switch. */
   const [listLoaded, setListLoaded] = useState(false);
   const [deletingIds, setDeletingIds] = useState<string[]>([]);
+  /**
+   * Whether each stored detail came from demo data. Kept per layer and written in the same call
+   * as the detail: a separate "current mode" state can commit in another React lane than the
+   * list, and the globe would then send demo layers to the tile server for a render or two.
+   */
+  const [detailMock, setDetailMock] = useState<Record<string, boolean>>({});
   const [rescanning, setRescanning] = useState(false);
   const [offline, setOffline] = useState(false);
   const [flyTarget, setFlyTarget] = useState<FlyTarget | null>(null);
@@ -85,6 +91,9 @@ export function useLayerWorkspace(mockMode: boolean) {
   const offlineRef = useRef(false);
   /** The first ready layer is shown once per API mode, even if the server comes up late. */
   const initialPickDoneRef = useRef(false);
+  /** Deleted ids: a poll or detail request sent before the delete must not bring them back. */
+  const deletedRef = useRef<Set<string>>(new Set());
+  const deletingRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     summariesRef.current = summaries;
@@ -108,8 +117,10 @@ export function useLayerWorkspace(mockMode: boolean) {
     setFlyTarget((prev) => ({ layer, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
 
-  const storeDetail = useCallback((detail: LayerDetail) => {
+  const storeDetail = useCallback((detail: LayerDetail, mock: boolean) => {
+    if (deletedRef.current.has(detail.id)) return;
     setDetails((prev) => ({ ...prev, [detail.id]: detail }));
+    setDetailMock((prev) => (prev[detail.id] === mock ? prev : { ...prev, [detail.id]: mock }));
     setSummaries((prev) => ({ ...prev, [detail.id]: detail }));
     // Defaults of a layer that is still processing are provisional (kind and statistics are not
     // known yet): replace them until the first ready detail, then keep the user's edits.
@@ -131,7 +142,7 @@ export function useLayerWorkspace(mockMode: boolean) {
           const detail = await apiClient.getLayerDetail(id);
           // The API mode was switched while the request was in flight: the answer is stale.
           if (apiClient.isMockMode !== mode) return null;
-          storeDetail(detail);
+          storeDetail(detail, mode);
           return detail;
         } catch (err) {
           if (apiClient.isMockMode === mode) {
@@ -154,6 +165,8 @@ export function useLayerWorkspace(mockMode: boolean) {
   const revealUploaded = useCallback(
     (detail: LayerDetail) => {
       autoShowRef.current.delete(detail.id);
+      // The user now looks at this layer: a reconnect must not switch to "the first ready one".
+      initialPickDoneRef.current = true;
       patchView(detail.id, SHOWN);
       setSelectedId(detail.id);
       requestFlyTo(detail);
@@ -186,9 +199,16 @@ export function useLayerWorkspace(mockMode: boolean) {
         // The list saw the upload finish before the poll did: reveal it from here.
         if (l.status === "ready") {
           autoShowRef.current.delete(l.id);
-          void fetchDetail(l.id).then((detail) => detail && revealUploaded(detail));
+          void fetchDetail(l.id).then((detail) => {
+            if (detail?.status === "ready") revealUploaded(detail);
+            // A request sent before the conversion ended answered "converting": try next time.
+            else if (detail && !deletedRef.current.has(detail.id)) autoShowRef.current.add(l.id);
+          });
         }
       }
+      // A selected layer that left the catalog (pruned by a rescan, deleted in another tab)
+      // would leave the inspector on "Загружаю сведения…" forever.
+      setSelectedId((prev) => (prev && !list.some((l) => l.id === prev) ? null : prev));
       setListLoaded(true);
       setSummaries(Object.fromEntries(list.map((l) => [l.id, l])));
       setOrder((prev) => mergeOrder(prev, list));
@@ -268,6 +288,7 @@ export function useLayerWorkspace(mockMode: boolean) {
     setDeletingIds([]);
     setSummaries({});
     setDetails({});
+    setDetailMock({});
     setOrder([]);
     setViewState({});
     setRenderParams({});
@@ -276,6 +297,8 @@ export function useLayerWorkspace(mockMode: boolean) {
     offlineRef.current = false;
     autoShowRef.current.clear();
     seededRef.current.clear();
+    deletedRef.current.clear();
+    deletingRef.current.clear();
     initialPickDoneRef.current = false;
 
     let cancelled = false;
@@ -306,9 +329,10 @@ export function useLayerWorkspace(mockMode: boolean) {
 
   const hasPending = Object.values(summaries).some((l) => PENDING_STATUSES.has(l.status));
 
-  // Poll layers that are still being scanned / converted until they settle.
+  // Poll layers that are still being scanned / converted until they settle. While offline the
+  // reconnect timer alone knocks on the server; it resumes polling once the list comes back.
   useEffect(() => {
-    if (!hasPending) return;
+    if (!hasPending || offline) return;
     let inFlight = false;
     const timer = window.setInterval(async () => {
       if (inFlight || tabHidden()) return;
@@ -335,7 +359,7 @@ export function useLayerWorkspace(mockMode: boolean) {
             continue;
           }
           const detail = result.value;
-          storeDetail(detail);
+          storeDetail(detail, mode);
           if (!PENDING_STATUSES.has(detail.status)) needsRefresh = true;
           if (detail.status === "ready" && autoShowRef.current.has(detail.id)) {
             revealUploaded(detail);
@@ -347,14 +371,15 @@ export function useLayerWorkspace(mockMode: boolean) {
       }
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [hasPending, storeDetail, refreshList, revealUploaded]);
+  }, [hasPending, offline, storeDetail, refreshList, revealUploaded]);
 
-  // The list may report a layer ready before the poll does, and applyList then drops its stale
-  // detail: refetch it for layers on screen, otherwise they stay blank until the next click.
+  // The list may report a layer ready (or failed) before the poll does, and applyList then drops
+  // its stale detail: refetch it for layers on screen, otherwise they stay blank until a click.
   useEffect(() => {
     for (const id of order) {
       const wanted = id === selectedId || viewState[id]?.visible;
-      if (wanted && summaries[id]?.status === "ready" && !details[id]) void fetchDetail(id);
+      const status = summaries[id]?.status;
+      if (wanted && status && !PENDING_STATUSES.has(status) && !details[id]) void fetchDetail(id);
     }
   }, [order, summaries, details, selectedId, viewState, fetchDetail]);
 
@@ -371,6 +396,7 @@ export function useLayerWorkspace(mockMode: boolean) {
 
   const selectLayer = useCallback(
     (id: string) => {
+      initialPickDoneRef.current = true;
       setSelectedId(id);
       void ensureDetail(id);
     },
@@ -405,6 +431,7 @@ export function useLayerWorkspace(mockMode: boolean) {
     async (id: string) => {
       const detail = await ensureDetail(id);
       if (!detail) return;
+      initialPickDoneRef.current = true;
       setSelectedId(id);
       patchView(id, { visible: true });
       requestFlyTo(detail);
@@ -414,22 +441,31 @@ export function useLayerWorkspace(mockMode: boolean) {
 
   const deleteLayer = useCallback(
     async (id: string) => {
+      // A second click before the button locks must not send a second DELETE.
+      if (deletingRef.current.has(id)) return;
+      deletingRef.current.add(id);
       const name = summariesRef.current[id]?.name ?? id;
       setDeletingIds((prev) => [...prev, id]);
       try {
         await apiClient.deleteLayer(id);
       } catch (err) {
-        setError(describeError(err, "Не удалось удалить слой"));
-        return;
+        // 404: already deleted (another tab, a rescan): the goal is reached, clean up below.
+        if (!(err instanceof ApiError && err.status === 404)) {
+          setError(describeError(err, "Не удалось удалить слой"));
+          return;
+        }
       } finally {
+        deletingRef.current.delete(id);
         setDeletingIds((prev) => prev.filter((other) => other !== id));
       }
       // Drop the layer right away: the list refresh below may fail, the server already forgot it.
+      deletedRef.current.add(id);
       autoShowRef.current.delete(id);
       seededRef.current.delete(id);
       setSelectedId((prev) => (prev === id ? null : prev));
       setSummaries((prev) => omit(prev, id));
       setDetails((prev) => omit(prev, id));
+      setDetailMock((prev) => omit(prev, id));
       setOrder((prev) => prev.filter((other) => other !== id));
       setViewState((prev) => omit(prev, id));
       setRenderParams((prev) => omit(prev, id));
@@ -499,6 +535,7 @@ export function useLayerWorkspace(mockMode: boolean) {
 
   return {
     health,
+    detailMock,
     presets,
     layers: orderedSummaries,
     details,

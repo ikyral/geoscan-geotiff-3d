@@ -65,16 +65,9 @@
   cursor: pointer;
 }
 
-.colormapOption:hover {
+.colormapActive {
+  border-color: var(--accent-ink);
   color: var(--ink);
-  border-color: var(--rule);
-}
-
-.colormapActive,
-.colormapActive:hover {
-  border-color: var(--pine);
-  background: var(--pine-tint);
-  color: var(--pine);
   font-weight: 600;
 }
 

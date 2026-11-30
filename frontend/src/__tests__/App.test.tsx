@@ -56,6 +56,17 @@ describe("App in mock mode", () => {
     upload.mockRestore();
   });
 
+  it("closes the layer properties drawer with Esc", async () => {
+    render(<App />);
+    await screen.findByText("Демо-данные, готово слоёв: 5");
+    const toggle = screen.getByRole("button", { name: "Свойства слоя" });
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("reports the folder rescan result in a toast", async () => {
     render(<App />);
     await screen.findByText("Демо-данные, готово слоёв: 5");

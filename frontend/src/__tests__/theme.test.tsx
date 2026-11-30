@@ -30,6 +30,12 @@ describe("theme", () => {
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
   });
 
+  it("does not store the default on start, so a later default change reaches old visitors", () => {
+    applyTheme(initialTheme(), { remember: false });
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();
+  });
+
   it("switches between dark and light from the sidebar", async () => {
     apiClient.setMockMode(true);
     applyTheme("dark");

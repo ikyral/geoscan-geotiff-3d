@@ -15,7 +15,12 @@ import {
   parseRescale,
 } from "../utils/colormap";
 import { formatNumber, formatPercent } from "../utils/format";
-import { buildQuickPresets, percentileRescale, validateExpression } from "../utils/spectral";
+import {
+  buildQuickPresets,
+  percentileRescale,
+  stretchRange,
+  validateExpression,
+} from "../utils/spectral";
 import styles from "./StyleControls.module.css";
 import ui from "./ui.module.css";
 
@@ -238,6 +243,25 @@ function ContinuousControls({
   // No colormap in params means the tiler renders grayscale, so nothing is shown as selected.
   const stops = colormaps.find((c) => c.id === draft.colormap)?.stops;
 
+  // An all-nodata file has min = max = 0: the range editor would greet the user with
+  // "«от» must be less than «до»" for something they never typed.
+  if (stat && stat.valid_percent === 0) {
+    return (
+      <p className={ui.hint}>
+        В файле нет данных: все пиксели равны пустому значению ({detail.nodata ?? "nodata"}). На
+        глобусе слой прозрачный, настраивать отображение нечего.
+      </p>
+    );
+  }
+  if (stat && stat.max <= stat.min) {
+    return (
+      <p className={ui.hint}>
+        Все пиксели слоя имеют одно значение ({formatNumber(stat.min)}
+        {unit ? ` ${unit}` : ""}), растягивать по цветам нечего.
+      </p>
+    );
+  }
+
   return (
     <>
       <ColormapPicker
@@ -250,7 +274,7 @@ function ContinuousControls({
         range={range as [number, number]}
         unit={unit}
         autoLabel="Авто"
-        autoRange={stat ? [stat.p2, stat.p98] : null}
+        autoRange={stat ? stretchRange(stat) : null}
         onChange={(next) => update({ rescale: formatRescale([next]) })}
       />
 

@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { apiClient } from "./api/client";
 import styles from "./App.module.css";
@@ -62,6 +62,16 @@ export function App() {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(initialTheme);
 
+  // The drawer covers the globe overlays on narrow screens: Esc gets them back at once.
+  useEffect(() => {
+    if (!inspectorOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setInspectorOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [inspectorOpen]);
+
   const toggleTheme = () => {
     const next = theme === "dark" ? "light" : "dark";
     applyTheme(next);
@@ -79,9 +89,10 @@ export function App() {
         const params = ws.renderParams[summary.id];
         if (!layer || !params) return [];
         const view = ws.viewState[summary.id] ?? DEFAULT_VIEW_STATE;
-        return [{ layer, params, visible: view.visible, opacity: view.opacity }];
+        const mock = ws.detailMock[summary.id] === true;
+        return [{ layer, params, visible: view.visible, opacity: view.opacity, mock }];
       }),
-    [ws.layers, ws.details, ws.renderParams, ws.viewState],
+    [ws.layers, ws.details, ws.detailMock, ws.renderParams, ws.viewState],
   );
 
   const handleToggleMock = (checked: boolean) => {
@@ -96,11 +107,7 @@ export function App() {
     <div className={styles.shell}>
       <aside className={styles.sidebar} aria-label="Каталог слоёв">
         <header className={styles.brand}>
-          <span className={styles.wordmark}>
-            {/* A corner of a topographic sheet frame with its alternating minute segments. */}
-            <span className={styles.mark} aria-hidden="true" />
-            GeoScan 3D
-          </span>
+          <span className={styles.wordmark}>GeoScan 3D</span>
           <button
             type="button"
             className={`${ui.btn} ${styles.themeToggle}`}

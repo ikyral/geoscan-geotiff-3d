@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiClient, ApiError, OFFLINE_MESSAGE, describeError, isOfflineError } from "../api/client";
+import {
+  ApiClient,
+  ApiError,
+  OFFLINE_MESSAGE,
+  REQUEST_TIMEOUT_MS,
+  describeError,
+  isAbortError,
+  isOfflineError,
+} from "../api/client";
 
 class FakeXhr {
   static last: FakeXhr | null = null;
@@ -145,6 +153,91 @@ describe("ApiClient offline handling", () => {
     controller.abort();
 
     await expect(promise).rejects.toMatchObject({ status: 0, message: "Загрузка отменена" });
+  });
+});
+
+describe("ApiClient failures", () => {
+  /** A fetch that never answers, like a backend stuck in GDAL; it only honours the signal. */
+  function hangingFetch() {
+    return vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("The operation was aborted.", "AbortError")),
+          );
+        }),
+    );
+  }
+
+  it("keeps a cancelled request apart from a lost connection", async () => {
+    vi.stubGlobal("fetch", hangingFetch());
+    const client = new ApiClient({ mockMode: false });
+    const controller = new AbortController();
+
+    const pending = client.queryPoint("a", 1, 2, undefined, controller.signal).catch((e) => e);
+    controller.abort();
+    const error = await pending;
+
+    expect(isAbortError(error)).toBe(true);
+    expect(isOfflineError(error)).toBe(false);
+  });
+
+  it("gives up on a request the server never answers, so polling does not freeze", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("fetch", hangingFetch());
+      const client = new ApiClient({ mockMode: false });
+
+      const pending = client.listLayers().catch((e) => e);
+      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+      const error = await pending;
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect(isOfflineError(error)).toBe(true);
+      expect(error.message).toMatch(/не ответил/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [400, { detail: "Invalid expression" }, false, "Не удалось (ошибка 400)"],
+    [413, "<html>413 Request Entity Too Large</html>", false, "Не удалось (ошибка 413)"],
+    [500, "Internal Server Error", true, "Сервер временно недоступен (ошибка 500)"],
+  ])("maps HTTP %i to a Russian message", async (status, body, offline, text) => {
+    const payload = typeof body === "string" ? body : JSON.stringify(body);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(payload, { status })));
+    const client = new ApiClient({ mockMode: false });
+
+    const error = await client.rescan().catch((e) => e);
+
+    expect(error).toMatchObject({ status });
+    expect(isOfflineError(error)).toBe(offline);
+    expect(describeError(error, "Не удалось")).toContain(text);
+  });
+
+  it("rejects an upload answered with 2xx but without a layer list", async () => {
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    const client = new ApiClient({ mockMode: false });
+
+    const promise = client.uploadLayers([new File(["x"], "a.tif")]);
+    FakeXhr.last!.respond(202, { status: "accepted" });
+
+    await expect(promise).rejects.toMatchObject({ message: "Сервер вернул некорректный ответ" });
+  });
+
+  it("does not blame the network alone when the server drops an upload", async () => {
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    const client = new ApiClient({ mockMode: false });
+
+    const promise = client.uploadLayers([new File(["x"], "a.tif")]);
+    FakeXhr.last!.onerror?.();
+
+    // The backend answers 413 by Content-Length and closes the socket mid-body.
+    await expect(promise).rejects.toMatchObject({
+      status: 0,
+      message: expect.stringMatching(/больше допустимого/),
+    });
   });
 });
 

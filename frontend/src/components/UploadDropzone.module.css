@@ -11,14 +11,10 @@
   padding: 8px;
   border-radius: 4px;
   border: 1px dashed var(--rule-strong);
-  transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease;
 }
 
 .dropzoneActive {
-  border-color: var(--pine);
-  background: var(--pine-tint);
+  border-color: var(--accent-ink);
 }
 
 .dropHint {
@@ -29,7 +25,7 @@
 }
 
 .dropzoneActive .dropHint {
-  color: var(--pine);
+  color: var(--ink);
 }
 
 .hiddenInput {
@@ -52,7 +48,7 @@
 .progress {
   flex: 1;
   height: 4px;
-  accent-color: var(--pine);
+  accent-color: var(--accent);
 }
 
 .errorList {
@@ -64,4 +60,5 @@
   list-style: none;
   font-size: var(--step--1);
   color: var(--brick);
+  overflow-wrap: anywhere;
 }

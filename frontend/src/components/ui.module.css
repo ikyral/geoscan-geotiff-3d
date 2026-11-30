@@ -31,6 +31,7 @@
 
 .hint {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: var(--step--1);
   line-height: 1.4;
   color: var(--ink-faint);
@@ -38,6 +39,7 @@
 
 .errorText {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: var(--step--1);
   line-height: 1.4;
   color: var(--brick);
@@ -60,7 +62,7 @@
 }
 
 .btn:hover:not(:disabled) {
-  border-color: var(--ink-soft);
+  border-color: var(--ink);
 }
 
 .btn:disabled {
@@ -69,15 +71,15 @@
 }
 
 .btnPrimary {
-  background: var(--pine);
-  border-color: var(--pine);
-  color: var(--on-pine);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
   font-weight: 500;
 }
 
 .btnPrimary:hover:not(:disabled) {
-  background: var(--pine-hover);
-  border-color: var(--pine-hover);
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .btnDanger {
@@ -90,15 +92,15 @@
 
 .btnActive,
 .btnActive:hover:not(:disabled) {
-  border-color: var(--pine);
-  background: var(--pine-tint);
-  color: var(--pine);
+  border-color: var(--accent-ink);
+  font-weight: 600;
 }
 
 .iconBtn {
   composes: btn;
   width: 26px;
   height: 26px;
+  flex-shrink: 0;
   padding: 0;
   font-size: var(--step-0);
 }
@@ -130,7 +132,7 @@
 
 .input:focus-visible,
 .select:focus-visible {
-  border-color: var(--pine);
+  border-color: var(--accent-ink);
 }
 
 .inputInvalid,
@@ -168,7 +170,7 @@
   cursor: pointer;
 }
 
-/* Choice row: plain text options, the active one underlined in pine. */
+/* Choice row: plain text options, the active one underlined in orange. */
 .segmented {
   display: flex;
   flex-wrap: wrap;
@@ -193,8 +195,8 @@
 
 .segmentActive,
 .segmentActive:hover {
-  border-bottom-color: var(--pine);
-  color: var(--pine);
+  border-bottom-color: var(--accent);
+  color: var(--ink);
   font-weight: 600;
 }
 
@@ -202,10 +204,4 @@
   color: var(--ink-faint);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
-}
-
-.card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
