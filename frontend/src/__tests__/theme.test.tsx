@@ -40,7 +40,7 @@ describe("theme", () => {
     apiClient.setMockMode(true);
     applyTheme("dark");
     render(<App />);
-    await screen.findByText("Демо-данные, готово слоёв: 5");
+    await screen.findByText("Демо-данные, готово слоёв: 11");
 
     const toggle = screen.getByRole("button", { name: "Тёмная тема" });
     expect(toggle).toHaveAttribute("aria-pressed", "true");

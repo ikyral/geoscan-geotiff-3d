@@ -17,6 +17,7 @@ ContinuousSubKind = Literal["elevation", "thermal", "index", "generic"]
 LayerStatus = Literal["queued", "scanning", "converting", "ready", "error"]
 LayerSource = Literal["preloaded", "uploaded"]
 ResamplingMethod = Literal["nearest", "bilinear", "cubic"]
+DatumShiftSource = Literal["file", "default", "user", "none"]
 
 
 class ProcessingFlags(BaseModel):
@@ -86,6 +87,22 @@ class RenderParams(BaseModel):
     nodata: float | None = None
 
 
+class DatumShift(BaseModel):
+    """Datum shift applied when reprojecting to WGS 84 (Helmert / TOWGS84 parameters)."""
+
+    source: DatumShiftSource
+    towgs84: list[float] | None = Field(default=None, min_length=7, max_length=7)
+    label: str
+    shift_meters: float | None = None
+    warning: str | None = None
+
+
+class DatumShiftUpdate(BaseModel):
+    """Manual TOWGS84 parameters for a custom CRS; null restores the automatic choice."""
+
+    towgs84: list[float] | None = Field(default=None, min_length=7, max_length=7)
+
+
 class LayerSummary(BaseModel):
     """Compact layer representation returned by catalog listings."""
 
@@ -129,6 +146,7 @@ class LayerDetail(LayerSummary):
     categories: list[CategoryItem] | None = None
     spectral_presets: list[SpectralPreset] = Field(default_factory=list)
     default_render_params: RenderParams
+    datum_shift: DatumShift | None = None
 
 
 class HealthResponse(BaseModel):

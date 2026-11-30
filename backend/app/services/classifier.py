@@ -242,6 +242,74 @@ def _find_band_by_keywords(
     return None
 
 
+_VEGETATION_TOP_SHARE = 5.0
+_MIN_SPECTRAL_PIXELS = 50
+
+
+def detect_nir_rededge(
+    band_samples: np.ndarray | None,
+    red_pos: int,
+    first_pos: int,
+    second_pos: int,
+) -> tuple[int, int, float] | None:
+    """Tell NIR from RedEdge by the vegetation signature (Red < RedEdge < NIR).
+
+    ``band_samples`` holds co-located valid pixels, one row per data band. Among the 5 % most
+    vegetated pixels (largest max(first, second) / red ratio) the brighter of the two bands is
+    NIR. Returns (nir_pos, rededge_pos, share_of_votes) or None when there is too little data.
+    """
+    if band_samples is None or band_samples.ndim != 2:
+        return None
+    if max(red_pos, first_pos, second_pos) >= band_samples.shape[0]:
+        return None
+    if band_samples.shape[1] < _MIN_SPECTRAL_PIXELS:
+        return None
+    red = band_samples[red_pos].astype(np.float64)
+    first = band_samples[first_pos].astype(np.float64)
+    second = band_samples[second_pos].astype(np.float64)
+    ratio = np.maximum(first, second) / np.maximum(red, 1e-6)
+    top = ratio >= np.percentile(ratio, 100.0 - _VEGETATION_TOP_SHARE)
+    if int(top.sum()) < 10:
+        return None
+    first_brighter = float(np.mean(first[top] > second[top]))
+    if first_brighter >= 0.5:
+        return first_pos, second_pos, first_brighter
+    return second_pos, first_pos, 1.0 - first_brighter
+
+
+_NORMALIZED_DIFF_RE = re.compile(r"^\(b(\d+)-b(\d+)\)/\(b\1\+b\2\)$")
+
+
+def fit_index_rescale(
+    expression: str,
+    data_bands: list[int],
+    band_samples: np.ndarray | None,
+) -> str | None:
+    """p2-p98 of a normalized-difference index on the sample, so its palette has contrast.
+
+    Fixed ranges like -0.2..0.9 suit calibrated reflectance; raw sensor counts often keep the
+    index within a narrow band (e.g. 0.05..0.4) and would render in a single color.
+    """
+    match = _NORMALIZED_DIFF_RE.match(expression.replace(" ", ""))
+    if match is None or band_samples is None or band_samples.ndim != 2:
+        return None
+    first, second = int(match.group(1)), int(match.group(2))
+    if first not in data_bands or second not in data_bands:
+        return None
+    a = band_samples[data_bands.index(first)].astype(np.float64)
+    b = band_samples[data_bands.index(second)].astype(np.float64)
+    total = a + b
+    ok = np.abs(total) > 1e-9
+    if int(ok.sum()) < _MIN_SPECTRAL_PIXELS:
+        return None
+    index = (a[ok] - b[ok]) / total[ok]
+    lo, hi = (float(v) for v in np.percentile(index, [2.0, 98.0]))
+    lo, hi = max(-1.0, round(lo, 2)), min(1.0, round(hi, 2))
+    if hi - lo < 0.02:
+        return None
+    return f"{_format_num(lo)},{_format_num(hi)}"
+
+
 def _build_multispectral_presets(
     data_bands: list[int],
     dtype: str,
@@ -249,6 +317,7 @@ def _build_multispectral_presets(
     descriptions: list[str | None],
     stats_by_idx: dict[int, BandStats],
     nodata_val: float | None,
+    band_samples: np.ndarray | None = None,
 ) -> tuple[list[SpectralPreset], RenderParams]:
     presets: list[SpectralPreset] = []
     n_bands = len(data_bands)
@@ -258,11 +327,18 @@ def _build_multispectral_presets(
         blue = _find_band_by_keywords(data_bands, descriptions, ("blue", "475")) or data_bands[0]
         green = _find_band_by_keywords(data_bands, descriptions, ("green", "560")) or data_bands[1]
         red = _find_band_by_keywords(data_bands, descriptions, ("red", "668")) or data_bands[2]
-        re_band = (
-            _find_band_by_keywords(data_bands, descriptions, ("rededge", "red edge", "717"))
-            or data_bands[3]
-        )
-        nir = _find_band_by_keywords(data_bands, descriptions, ("nir", "840")) or data_bands[4]
+        kw_re = _find_band_by_keywords(data_bands, descriptions, ("rededge", "red edge", "717"))
+        kw_nir = _find_band_by_keywords(data_bands, descriptions, ("nir", "840"))
+        if kw_re is not None and kw_nir is not None:
+            re_band, nir = kw_re, kw_nir
+        else:
+            # No band names: MicaSense cameras write B, G, R, NIR, RE, but photogrammetry
+            # software often re-sorts by wavelength (B, G, R, RE, NIR). Decide from the data.
+            detected = detect_nir_rededge(band_samples, red_pos=2, first_pos=3, second_pos=4)
+            if detected is not None:
+                nir, re_band = data_bands[detected[0]], data_bands[detected[1]]
+            else:
+                nir, re_band = data_bands[3], data_bands[4]
 
         rgb_bidx = [red, green, blue]
         cir_bidx = [nir, red, green]
@@ -593,6 +669,7 @@ def classify_raster(
     descriptions: list[str | None],
     bands_stats: list[BandStats],
     primary_band_sample: np.ndarray | None,
+    band_samples: np.ndarray | None = None,
 ) -> ClassificationResult:
     """Classify a GeoTIFF into the 5-class taxonomy and build default render parameters."""
     nodata_val = _as_float_nodata(nodata)
@@ -732,7 +809,19 @@ def classify_raster(
         descriptions=descriptions,
         stats_by_idx=stats_by_idx,
         nodata_val=nodata_val,
+        band_samples=band_samples,
     )
+    spectral_presets = [
+        preset.model_copy(
+            update={
+                "rescale": fit_index_rescale(preset.expression, data_bands, band_samples)
+                or preset.rescale
+            }
+        )
+        if preset.mode == "expression" and preset.expression
+        else preset
+        for preset in spectral_presets
+    ]
     return ClassificationResult(
         complexity_tier="complex",
         raster_kind="multispectral",

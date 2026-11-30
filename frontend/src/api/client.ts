@@ -1,4 +1,5 @@
 import type {
+  DatumShift,
   HealthResponse,
   LayerDetail,
   LayerSummary,
@@ -306,6 +307,37 @@ export class ApiClient {
     }
     await this.request<void>(`/api/layers/${encodeURIComponent(layerId)}`, {
       method: "DELETE",
+    });
+  }
+
+  /**
+   * Manual TOWGS84 for a layer in a custom CRS; `null` restores the automatic choice. The
+   * server recomputes the WGS84 bounds and drops its tile cache for the layer.
+   */
+  async updateLayerDatum(layerId: string, towgs84: number[] | null): Promise<LayerDetail> {
+    if (this.mockMode) {
+      const layer = this.findMockLayer(layerId);
+      if (!layer.processing_flags.is_custom_crs) {
+        throw new ApiError(
+          400,
+          "Сдвиг датума меняется только для нестандартной системы координат.",
+        );
+      }
+      const original = MOCK_LAYERS.find((item) => item.id === layerId)?.datum_shift ?? null;
+      const manual: DatumShift = {
+        source: "user",
+        towgs84: [...(towgs84 ?? [])],
+        label: "Параметры заданы вручную",
+        shift_meters: null,
+        warning: null,
+      };
+      layer.datum_shift = towgs84 ? manual : original && structuredClone(original);
+      return structuredClone(layer);
+    }
+    return this.request<LayerDetail>(`/api/layers/${encodeURIComponent(layerId)}/datum`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ towgs84 }),
     });
   }
 

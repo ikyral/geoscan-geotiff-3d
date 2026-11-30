@@ -107,6 +107,28 @@ export interface LayerDetail extends LayerSummary {
   categories: CategoryItem[] | null;
   spectral_presets: SpectralPreset[];
   default_render_params: RenderParams;
+  /** Null when the CRS needs no datum shift; absent from servers older than the field. */
+  datum_shift?: DatumShift | null;
+}
+
+/**
+ * Where the TOWGS84 parameters come from: the file itself, Pulkovo 1942 defaults for a custom
+ * CRS on the Krassovsky ellipsoid, manual input, or nowhere (unknown shift, nothing applied).
+ */
+export type DatumShiftSource = "file" | "default" | "user" | "none";
+
+export interface DatumShift {
+  source: DatumShiftSource;
+  /** dx, dy, dz (m), rx, ry, rz (arc seconds), scale (ppm); PROJ position-vector convention. */
+  towgs84: number[] | null;
+  label: string;
+  /** Ground offset at the raster center caused by the shift. */
+  shift_meters: number | null;
+  warning: string | null;
+}
+
+export interface DatumShiftUpdate {
+  towgs84: number[] | null;
 }
 
 export interface HealthResponse {

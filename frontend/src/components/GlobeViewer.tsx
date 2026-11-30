@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Cartesian2,
+  Cartesian3,
   Cartographic,
   Color,
+  type Entity,
+  LabelStyle,
   ImageryLayer,
   Math as CesiumMath,
   NeverTileDiscardPolicy,
@@ -13,6 +16,7 @@ import {
   TextureMagnificationFilter,
   TextureMinificationFilter,
   UrlTemplateImageryProvider,
+  VerticalOrigin,
   Viewer,
   type ImageryProvider,
 } from "cesium";
@@ -42,6 +46,14 @@ export interface FlyTarget {
   seq: number;
 }
 
+/** A footprint frame on the globe: the selected layer, or a layer with no valid pixels. */
+export interface GlobeOutline {
+  id: string;
+  bounds: [number, number, number, number];
+  /** The file holds only NoData: the frame is all there is to show, so it gets a caption. */
+  empty: boolean;
+}
+
 interface GlobeViewerProps {
   /** Ordered stack: index 0 is drawn on top. */
   layers: GlobeLayerState[];
@@ -49,6 +61,7 @@ interface GlobeViewerProps {
   apiBaseUrl?: string;
   mockMode: boolean;
   colormaps: Record<string, string[]>;
+  outlines?: GlobeOutline[];
 }
 
 type BasemapId = "osm" | "topo" | "osm-dim";
@@ -107,6 +120,17 @@ interface HudState {
   error: string | null;
 }
 
+/**
+ * Manual TOWGS84 changes the pixels behind the same tile URL: tag the URL with the parameters
+ * so neither the browser cache nor Cesium serves tiles placed with the old datum.
+ */
+function withDatumVersion(url: string, layer: LayerDetail): string {
+  const shift = layer.datum_shift;
+  if (shift?.source !== "user" || !shift.towgs84) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}datum=${encodeURIComponent(shift.towgs84.join(","))}`;
+}
+
 function containsPoint(layer: LayerDetail, lon: number, lat: number): boolean {
   return layer.bounds_wgs84 !== null && boundsContain(layer.bounds_wgs84, lon, lat);
 }
@@ -157,6 +181,7 @@ export function GlobeViewer({
   apiBaseUrl = "",
   mockMode,
   colormaps,
+  outlines = [],
 }: GlobeViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<Viewer | null>(null);
@@ -397,8 +422,12 @@ export function GlobeViewer({
 
     for (const entry of renderable) {
       const { layer, visible, opacity, params } = entry;
-      const tileUrl = buildTileUrlTemplate(layer.id, params, apiBaseUrl);
-      const key = entry.mock ? `mock|${tileUrl}|${colormapsVersion}` : tileUrl;
+      const tileUrl = withDatumVersion(buildTileUrlTemplate(layer.id, params, apiBaseUrl), layer);
+      // New bounds (a datum shift moved the layer) need a new provider rectangle too.
+      const boundsKey = (layer.bounds_wgs84 ?? []).join(",");
+      const key = entry.mock
+        ? `mock|${tileUrl}|${colormapsVersion}|${boundsKey}`
+        : `${tileUrl}|${boundsKey}`;
       const current = registry.get(layer.id);
 
       if (current && current.key === key) {
@@ -492,6 +521,66 @@ export function GlobeViewer({
     // Opacity, visibility and order changes do not trigger a frame by themselves.
     viewer.scene.requestRender();
   }, [layers, apiBaseUrl, colormapsVersion, flushRetiring]);
+
+  const outlineKey = outlines
+    .map((o) => `${o.id}:${o.empty ? 1 : 0}:${o.bounds.join(",")}`)
+    .join("|");
+  const outlinesRef = useRef(outlines);
+  outlinesRef.current = outlines;
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) return;
+    const added: Entity[] = [];
+    for (const { bounds, empty } of outlinesRef.current) {
+      const [west, south, east, north] = bounds;
+      const color = Color.fromCssColorString(empty ? "#e0452b" : "#f26b1d");
+      added.push(
+        viewer.entities.add({
+          polyline: {
+            positions: Cartesian3.fromDegreesArray([
+              west,
+              south,
+              east,
+              south,
+              east,
+              north,
+              west,
+              north,
+              west,
+              south,
+            ]),
+            width: empty ? 3 : 2,
+            material: color,
+            clampToGround: true,
+          },
+        }),
+      );
+      if (empty) {
+        added.push(
+          viewer.entities.add({
+            position: Cartesian3.fromDegrees((west + east) / 2, (south + north) / 2),
+            label: {
+              text: "Нет данных: только экстент",
+              font: "600 14px Golos Text Variable, sans-serif",
+              fillColor: Color.WHITE,
+              outlineColor: Color.BLACK,
+              outlineWidth: 3,
+              style: LabelStyle.FILL_AND_OUTLINE,
+              verticalOrigin: VerticalOrigin.BOTTOM,
+              pixelOffset: new Cartesian2(0, -10),
+              disableDepthTestDistance: Number.POSITIVE_INFINITY,
+            },
+          }),
+        );
+      }
+    }
+    viewer.scene.requestRender();
+    return () => {
+      if (viewer.isDestroyed()) return;
+      for (const entity of added) viewer.entities.remove(entity);
+      viewer.scene.requestRender();
+    };
+  }, [outlineKey]);
 
   useEffect(() => {
     const viewer = viewerRef.current;

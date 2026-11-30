@@ -38,6 +38,7 @@ from rio_tiler.colormap import cmap as rio_cmap
 from app.db import StoredLayerRecord
 from app.schemas import CategoryItem, LayerDetail, PointQueryResponse, ResamplingMethod
 from app.services.classifier import CVD_SAFE_PALETTE
+from app.services.datum import reprojection_override_wkt
 
 TILE_SIZE = 256
 HILLSHADE_BUFFER = 2
@@ -530,6 +531,10 @@ def _bounds_intersect(a: list[float], b: tuple[float, float, float, float]) -> b
     return False
 
 
+def _crs_override(detail: LayerDetail) -> str | None:
+    return reprojection_override_wkt(detail.datum_shift, detail.crs_wkt)
+
+
 def _active_path(record: StoredLayerRecord) -> Path:
     if record.cog_path is not None and record.cog_path.exists():
         return record.cog_path
@@ -699,7 +704,9 @@ class TileService:
             maxsize=max(eff_raw_size, 1)
         )
         self._preview_cache: LRUCache[tuple[str, str, int], bytes] = LRUCache(maxsize=128)
-        self._meta_cache: LRUCache[tuple[int, str, str, int], _DatasetMeta] = LRUCache(maxsize=256)
+        self._meta_cache: LRUCache[tuple[int, str, str, int, str | None], _DatasetMeta] = LRUCache(
+            maxsize=256
+        )
         self._cache_enabled = cache_size > 0
         self._png_compress_level = png_compress_level
         self._max_open_datasets = max(max_open_datasets, 4)
@@ -846,15 +853,18 @@ class TileService:
         path: Path,
         generation: int,
         epoch: int,
+        crs_override_wkt: str | None = None,
     ) -> _DatasetMeta:
-        meta_key = (epoch, layer_id, str(path), generation)
+        meta_key = (epoch, layer_id, str(path), generation, crs_override_wkt)
         with self._lock:
             cached = self._meta_cache.get(meta_key)
         if cached is not None:
             return cached
 
         ds = self._get_dataset(layer_id, path, -1, generation, epoch)
-        crs = ds.crs
+        # A datum shift chosen outside the file (Pulkovo defaults or manual TOWGS84) replaces
+        # the file CRS for every reprojection: tiles, previews and point queries.
+        crs = CRS.from_wkt(crs_override_wkt) if crs_override_wkt else ds.crs
         crs_wkt = crs.to_wkt() if crs is not None else ""
         tr = ds.transform
         is_web_mercator = (
@@ -1597,7 +1607,9 @@ class TileService:
         """Read tile band arrays and validity mask using overview-aware thread-local datasets."""
         with self._dataset_lease():
             generation, epoch = self._current_generation_and_epoch(detail.id)
-            meta = self._load_dataset_meta(detail.id, active_path, generation, epoch)
+            meta = self._load_dataset_meta(
+                detail.id, active_path, generation, epoch, _crs_override(detail)
+            )
 
             xy = self._tms.xy_bounds(morecantile.Tile(x=x, y=y, z=z))
             out_dim = TILE_SIZE + 2 * tile_buffer
@@ -1670,6 +1682,7 @@ class TileService:
                 else:
                     tile_tr = from_bounds(bx0, by0, bx1, by1, out_dim, out_dim)
                     vrt_params: dict[str, Any] = {
+                        "src_crs": meta.crs,
                         "crs": _WEB_MERCATOR_CRS,
                         "transform": tile_tr,
                         "width": out_dim,
@@ -1984,7 +1997,9 @@ class TileService:
             base_bands = expr_bands if eff_expr is not None else eff_bidx
             with self._dataset_lease():
                 generation, epoch = self._current_generation_and_epoch(detail.id)
-                meta = self._load_dataset_meta(detail.id, active_path, generation, epoch)
+                meta = self._load_dataset_meta(
+                    detail.id, active_path, generation, epoch, _crs_override(detail)
+                )
 
                 shifted_alpha = (
                     detail.alpha_band is not None
@@ -2209,7 +2224,9 @@ class TileService:
 
         with self._dataset_lease():
             generation, epoch = self._current_generation_and_epoch(detail.id)
-            meta = self._load_dataset_meta(detail.id, active_path, generation, epoch)
+            meta = self._load_dataset_meta(
+                detail.id, active_path, generation, epoch, _crs_override(detail)
+            )
             ds = self._get_dataset(detail.id, active_path, -1, generation, epoch)
 
             if meta.crs is None or meta.crs == _WGS84_CRS:

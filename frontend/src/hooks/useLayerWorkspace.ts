@@ -528,6 +528,29 @@ export function useLayerWorkspace(mockMode: boolean) {
     setRenderParams((prev) => ({ ...prev, [id]: params }));
   }, []);
 
+  /**
+   * Apply manual TOWGS84 (or `null` to restore the automatic choice) and move the camera to the
+   * shifted footprint. Resolves to an error text for the form, or null on success.
+   */
+  const updateDatum = useCallback(
+    async (id: string, towgs84: number[] | null): Promise<string | null> => {
+      try {
+        const detail = await apiClient.updateLayerDatum(id, towgs84);
+        storeDetail(detail, mockMode);
+        requestFlyTo(detail);
+        pushToast(
+          towgs84
+            ? `«${detail.name}»: применены параметры сдвига датума`
+            : `«${detail.name}»: восстановлены параметры сдвига по умолчанию`,
+        );
+        return null;
+      } catch (err) {
+        return describeError(err, "Не удалось применить параметры сдвига датума");
+      }
+    },
+    [mockMode, storeDetail, requestFlyTo, pushToast],
+  );
+
   const orderedSummaries = useMemo(
     () => order.map((id) => summaries[id]).filter((l): l is LayerSummary => Boolean(l)),
     [order, summaries],
@@ -562,5 +585,6 @@ export function useLayerWorkspace(mockMode: boolean) {
     retry,
     handleUploaded,
     updateRenderParams,
+    updateDatum,
   };
 }

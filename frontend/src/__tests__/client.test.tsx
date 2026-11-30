@@ -27,10 +27,10 @@ describe("buildTileUrlTemplate", () => {
 });
 
 describe("ApiClient mock mode", () => {
-  it("returns all 5 GeoTIFF complexity classes in mock mode", async () => {
+  it("returns the jury files plus a categorical demo, covering all 5 raster kinds", async () => {
     const client = new ApiClient({ mockMode: true });
     const layers = await client.listLayers();
-    expect(layers).toHaveLength(5);
+    expect(layers).toHaveLength(11);
 
     const kinds = new Set(layers.map((layer) => layer.raster_kind));
     expect(kinds).toEqual(
@@ -57,6 +57,6 @@ describe("App shell", () => {
     render(<App />);
     expect(screen.getByRole("heading", { name: /Слои/ })).toBeInTheDocument();
     expect(await screen.findByTestId("globe-viewer-mock")).toBeInTheDocument();
-    expect(await screen.findByText("Демо-данные, готово слоёв: 5")).toBeInTheDocument();
+    expect(await screen.findByText("Демо-данные, готово слоёв: 11")).toBeInTheDocument();
   });
 });

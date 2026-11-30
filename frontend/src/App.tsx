@@ -3,7 +3,8 @@ import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode
 import { apiClient } from "./api/client";
 import styles from "./App.module.css";
 import ui from "./components/ui.module.css";
-import type { GlobeLayerState } from "./components/GlobeViewer";
+import { CrsPanel } from "./components/CrsPanel";
+import type { GlobeLayerState, GlobeOutline } from "./components/GlobeViewer";
 import { LayerCatalog } from "./components/LayerCatalog";
 import { DEFAULT_VIEW_STATE } from "./components/layerView";
 import { MetadataPanel } from "./components/MetadataPanel";
@@ -13,6 +14,7 @@ import { UploadDropzone } from "./components/UploadDropzone";
 import { useLayerWorkspace } from "./hooks/useLayerWorkspace";
 import type { HealthResponse } from "./types/api";
 import { colormapLookup } from "./utils/colormap";
+import { hasNoValidPixels } from "./utils/datum";
 import { PENDING_STATUSES, formatPercent } from "./utils/format";
 import { applyTheme, initialTheme, type Theme } from "./utils/theme";
 
@@ -93,6 +95,20 @@ export function App() {
         return [{ layer, params, visible: view.visible, opacity: view.opacity, mock }];
       }),
     [ws.layers, ws.details, ws.detailMock, ws.renderParams, ws.viewState],
+  );
+
+  // The selected layer gets a footprint frame (small rasters are easy to lose on a globe);
+  // layers without a single valid pixel get one always, since there is nothing else to see.
+  const outlines = useMemo<GlobeOutline[]>(
+    () =>
+      ws.layers.flatMap((summary) => {
+        const layer = ws.details[summary.id];
+        if (!layer?.bounds_wgs84 || layer.status !== "ready") return [];
+        const empty = hasNoValidPixels(layer.bands_stats);
+        if (!empty && summary.id !== ws.selectedId) return [];
+        return [{ id: layer.id, bounds: layer.bounds_wgs84, empty }];
+      }),
+    [ws.layers, ws.details, ws.selectedId],
   );
 
   const handleToggleMock = (checked: boolean) => {
@@ -189,6 +205,7 @@ export function App() {
               apiBaseUrl={apiClient.getBaseUrl()}
               mockMode={mockMode}
               colormaps={colormapStops}
+              outlines={outlines}
             />
           </Suspense>
         </GlobeErrorBoundary>
@@ -241,6 +258,10 @@ export function App() {
                   : (selected.status_message ?? "Слой недоступен")}
               </p>
             )}
+            <CrsPanel
+              detail={selected}
+              onApply={(towgs84) => ws.updateDatum(selected.id, towgs84)}
+            />
             <MetadataPanel key={`meta-${selected.id}`} detail={selected} params={selectedParams} />
           </>
         ) : ws.selectedId ? (

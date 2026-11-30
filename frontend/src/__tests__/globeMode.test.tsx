@@ -59,7 +59,7 @@ describe("globe and API mode", () => {
     );
     apiClient.setMockMode(true);
     render(<App />);
-    await screen.findByText("Демо-данные, готово слоёв: 5");
+    await screen.findByText("Демо-данные, готово слоёв: 11");
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Демо без сервера" }));
     await screen.findByText("Сервер на связи, готово слоёв: 0");
@@ -86,11 +86,11 @@ describe("globe and API mode", () => {
     const toggle = screen.getByRole("checkbox", { name: "Демо без сервера" });
 
     fireEvent.click(toggle);
-    await screen.findByText("Демо-данные, готово слоёв: 5");
+    await screen.findByText("Демо-данные, готово слоёв: 11");
     fireEvent.click(toggle);
     await screen.findByText("Сервер на связи, готово слоёв: 0");
     fireEvent.click(toggle);
-    await screen.findByText("Демо-данные, готово слоёв: 5");
+    await screen.findByText("Демо-данные, готово слоёв: 11");
     await screen.findByRole("heading", { level: 2, name: /Banjaluka/ });
 
     expect(drawn.length).toBeGreaterThan(0);

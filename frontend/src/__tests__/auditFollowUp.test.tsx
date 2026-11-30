@@ -89,13 +89,13 @@ describe("H5, L3, M13: App states", () => {
 
     expect(await screen.findByText(/Не удалось загрузить 3D-глобус/)).toBeInTheDocument();
     expect(log.mock.calls.some((call) => call[0] === "3D globe failed")).toBe(true);
-    expect(await screen.findByText("Демо-данные, готово слоёв: 5")).toBeInTheDocument();
+    expect(await screen.findByText("Демо-данные, готово слоёв: 11")).toBeInTheDocument();
   });
 
   it("says the layer details are loading instead of asking to pick a layer", async () => {
     apiClient.setMockMode(true);
     render(<App />);
-    await screen.findByText("Демо-данные, готово слоёв: 5");
+    await screen.findByText("Демо-данные, готово слоёв: 11");
     vi.spyOn(apiClient, "getLayerDetail").mockReturnValue(new Promise(() => undefined));
 
     fireEvent.click(screen.getByRole("button", { name: "Thermal_Gray.tif" }));

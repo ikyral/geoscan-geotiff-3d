@@ -36,10 +36,10 @@ afterEach(() => {
 describe("LayerCatalog", () => {
   it("filters by complexity tier and search text", () => {
     renderCatalog();
-    expect(screen.getAllByRole("listitem")).toHaveLength(5);
+    expect(screen.getAllByRole("listitem")).toHaveLength(11);
 
     fireEvent.click(screen.getByRole("button", { name: "Средние" }));
-    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Поиск слоёв" }), {
       target: { value: "thermal" },

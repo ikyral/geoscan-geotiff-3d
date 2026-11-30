@@ -37,7 +37,7 @@
 
 ### Запуск одной командой (Docker Compose)
 
-1. Поместите исходные GeoTIFF-файлы в папку `tiff/` (папка монтируется в контейнер в режиме только для чтения `:ro`).
+1. Положите GeoTIFF-файлы в `data/tiff/` (папка монтируется в контейнер только для чтения `:ro`; другую папку задаёт переменная `GEOTIFF_DIR`).
 2. Запустите сборку и контейнеры:
    ```bash
    docker compose up --build
@@ -53,7 +53,7 @@
 ```bash
 cd backend
 uv sync
-INPUT_DIR=../tiff STORAGE_DIR=../storage uv run uvicorn app.main:app --reload --port 8000
+INPUT_DIR=../data/tiff STORAGE_DIR=../data/storage uv run uvicorn app.main:app --reload --port 8000
 ```
 Проверки качества и тесты:
 ```bash
@@ -89,4 +89,4 @@ npm run build
 - `frontend/` — React + TypeScript + Vite + CesiumJS клиент
 - `docs/architecture.md` — документация архитектуры и таксономии
 - `AGENTS.md` — правила параллельной работы команды и команды валидации
-- `tiff/` — локальный каталог предзагруженных GeoTIFF (игнорируется Git)
+- `data/tiff/` — набор GeoTIFF жюри, сканируется при старте (игнорируется Git)

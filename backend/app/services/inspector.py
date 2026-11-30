@@ -11,12 +11,14 @@ from typing import Any
 import numpy as np
 import rasterio
 from pyproj import CRS as PyprojCRS
+from rasterio.crs import CRS as RasterioCRS
 from rasterio.enums import ColorInterp, MaskFlags, Resampling
 from rasterio.warp import transform_bounds
 from rasterio.windows import Window
 
 from app.schemas import BandStats, LayerDetail, LayerSource, ProcessingFlags
 from app.services.classifier import classify_raster
+from app.services.datum import resolve_datum
 
 TIFF_MAGIC_HEADERS = (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
 _SAMPLE_MAX_DIM = 512
@@ -383,8 +385,12 @@ def inspect_geotiff_header(
     relative_path: str,
     source: LayerSource,
     max_pixels: int,
+    towgs84_override: list[float] | None = None,
 ) -> LayerDetail:
-    """Open a GeoTIFF safely, sample <=512x512 overview, compute stats, and classify."""
+    """Open a GeoTIFF safely, sample <=512x512 overview, compute stats, and classify.
+
+    ``towgs84_override`` replaces the datum shift of a custom CRS (manual user input).
+    """
     started = time.perf_counter()
     file_size = path.stat().st_size
 
@@ -471,6 +477,7 @@ def inspect_geotiff_header(
         bands_stats: list[BandStats] = []
         primary_band_sample: np.ndarray | None = None
         overall_valid_mask: np.ndarray | None = None
+        common_valid_mask: np.ndarray | None = None
         nodatavals = src.nodatavals
         for idx in data_bands:
             raw_band_nodata = (
@@ -496,6 +503,11 @@ def inspect_geotiff_header(
                 band_valid_mask
                 if overall_valid_mask is None
                 else (overall_valid_mask | band_valid_mask)
+            )
+            common_valid_mask = (
+                band_valid_mask
+                if common_valid_mask is None
+                else (common_valid_mask & band_valid_mask)
             )
             if idx == data_bands[0]:
                 primary_band_sample = valid_vals
@@ -569,7 +581,16 @@ def inspect_geotiff_header(
                     refined_stats.append(full_stat)
             bands_stats = refined_stats
 
-        west, south, east, north = transform_bounds(crs, "EPSG:4326", *eff_bounds, densify_pts=21)
+        datum = resolve_datum(
+            crs_wkt or crs.to_wkt(),
+            is_custom_crs=is_custom_crs,
+            towgs84_override=towgs84_override,
+            center=(0.5 * (eff_bounds[0] + eff_bounds[2]), 0.5 * (eff_bounds[1] + eff_bounds[3])),
+        )
+        georef_crs = RasterioCRS.from_wkt(datum.crs_wkt)
+        west, south, east, north = transform_bounds(
+            georef_crs, "EPSG:4326", *eff_bounds, densify_pts=21
+        )
         bounds_wgs84: list[float] | None = _validate_wgs84_bounds(west, south, east, north)
 
         min_zoom, max_zoom = _compute_zoom_range(
@@ -578,6 +599,11 @@ def inspect_geotiff_header(
             max(1, int(round(eff_px_h))),
         )
         gsd_meters = _estimate_gsd_meters(src, bounds_wgs84)
+
+    # Co-located valid pixels of every data band: lets the classifier read spectral signatures.
+    band_samples: np.ndarray | None = None
+    if common_valid_mask is not None and len(data_bands) >= 2 and bool(common_valid_mask.any()):
+        band_samples = np.stack([sample_all[idx - 1][common_valid_mask] for idx in data_bands])
 
     classification = classify_raster(
         data_bands=data_bands,
@@ -591,6 +617,7 @@ def inspect_geotiff_header(
         descriptions=descriptions,
         bands_stats=bands_stats,
         primary_band_sample=primary_band_sample,
+        band_samples=band_samples,
     )
 
     flags = ProcessingFlags(
@@ -632,7 +659,7 @@ def inspect_geotiff_header(
         max_zoom=max_zoom,
         gsd_meters=gsd_meters,
         crs_epsg=crs_epsg,
-        crs_wkt=crs_wkt,
+        crs_wkt=datum.crs_wkt,
         cog_size_bytes=None,
         data_bands=data_bands,
         alpha_band=alpha_band,
@@ -642,6 +669,7 @@ def inspect_geotiff_header(
         categories=classification.categories,
         spectral_presets=classification.spectral_presets,
         default_render_params=classification.default_render_params,
+        datum_shift=datum.shift,
     )
 
 

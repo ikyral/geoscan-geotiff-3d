@@ -1,0 +1,91 @@
+.customBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid var(--accent-ink);
+  border-radius: 999px;
+  color: var(--accent-ink);
+  font-size: var(--step--1);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.crsName {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.kv {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  margin: 0;
+  font-size: var(--step--1);
+}
+
+.kv dt,
+.kv dd {
+  padding: 5px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.kv dt {
+  color: var(--ink-soft);
+}
+
+.kv dd {
+  margin: 0;
+  padding-left: 8px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.warning {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--brick);
+  background: var(--brick-tint);
+  color: var(--ink);
+  font-size: var(--step--1);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* The scale sits alone on the last row: let it span, so the grid reads as 3 + 3 + 1. */
+.cell:last-child {
+  grid-column: 1 / -1;
+}
+
+.cellLabel {
+  font-size: var(--step--1);
+  font-weight: 600;
+}
+
+.unit {
+  color: var(--ink-faint);
+  font-weight: 400;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
