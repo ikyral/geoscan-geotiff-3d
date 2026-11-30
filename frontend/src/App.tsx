@@ -5,12 +5,13 @@ import styles from "./App.module.css";
 import ui from "./components/ui.module.css";
 import { ClassificationTree } from "./components/ClassificationTree";
 import { CrsPanel } from "./components/CrsPanel";
-import type { GlobeLayerState, GlobeOutline } from "./components/GlobeViewer";
+import type { GlobeLayerState, GlobeOutline, GlobeTerrain } from "./components/GlobeViewer";
 import { LayerCatalog } from "./components/LayerCatalog";
 import { DEFAULT_VIEW_STATE } from "./components/layerView";
 import { MetadataPanel } from "./components/MetadataPanel";
 import { PerfOverlay } from "./components/PerfOverlay";
 import { StyleControls } from "./components/StyleControls";
+import { TerrainControls, type TerrainState } from "./components/TerrainControls";
 import { Toasts } from "./components/Toasts";
 import { UploadDropzone } from "./components/UploadDropzone";
 import { useLayerWorkspace } from "./hooks/useLayerWorkspace";
@@ -82,6 +83,8 @@ export function App() {
     setTheme(next);
   };
   const ws = useLayerWorkspace(mockMode);
+  /** The DEM shown as 3D relief: one at a time, the globe has a single surface. */
+  const [terrain, setTerrain] = useState<{ layerId: string; exaggeration: number } | null>(null);
 
   const colormaps = useMemo(() => ws.presets?.colormaps ?? [], [ws.presets]);
   const colormapStops = useMemo(() => colormapLookup(colormaps), [colormaps]);
@@ -108,10 +111,34 @@ export function App() {
         if (!layer?.bounds_wgs84 || layer.status !== "ready") return [];
         const empty = hasNoValidPixels(layer.bands_stats);
         if (!empty && summary.id !== ws.selectedId) return [];
+        // A frame clamped to the ground would paint the side walls of the 3D relief.
+        if (summary.id === terrain?.layerId) return [];
         return [{ id: layer.id, bounds: layer.bounds_wgs84, empty }];
       }),
-    [ws.layers, ws.details, ws.selectedId],
+    [ws.layers, ws.details, ws.selectedId, terrain?.layerId],
   );
+
+  const globeTerrain = useMemo<GlobeTerrain | null>(() => {
+    if (!terrain) return null;
+    const layer = ws.details[terrain.layerId];
+    const visible = ws.viewState[terrain.layerId]?.visible ?? false;
+    if (!layer?.bounds_wgs84 || layer.status !== "ready" || !visible) return null;
+    return {
+      layer,
+      exaggeration: terrain.exaggeration,
+      mock: ws.detailMock[terrain.layerId] === true,
+    };
+  }, [terrain, ws.details, ws.viewState, ws.detailMock]);
+
+  const changeTerrain = (layerId: string, next: TerrainState) => {
+    if (!next.active) {
+      setTerrain(null);
+      return;
+    }
+    // The relief is draped with the layer itself: make sure it is on.
+    if (!(ws.viewState[layerId]?.visible ?? false)) ws.toggleVisible(layerId, true);
+    setTerrain({ layerId, exaggeration: next.exaggeration });
+  };
 
   const handleToggleMock = (checked: boolean) => {
     apiClient.setMockMode(checked);
@@ -208,6 +235,7 @@ export function App() {
               mockMode={mockMode}
               colormaps={colormapStops}
               outlines={outlines}
+              terrain={globeTerrain}
             />
           </Suspense>
         </GlobeErrorBoundary>
@@ -253,6 +281,15 @@ export function App() {
               </h2>
               <p className={styles.inspectorPath}>{selected.relative_path}</p>
             </header>
+            {selected.status === "ready" &&
+              selected.raster_kind === "dem_elevation" &&
+              !hasNoValidPixels(selected.bands_stats) && (
+                <TerrainControls
+                  active={globeTerrain?.layer.id === selected.id}
+                  exaggeration={terrain?.layerId === selected.id ? terrain.exaggeration : 3}
+                  onChange={(next) => changeTerrain(selected.id, next)}
+                />
+              )}
             {selected.status === "ready" && <ClassificationTree detail={selected} />}
             {selected.status === "ready" ? (
               <StyleControls

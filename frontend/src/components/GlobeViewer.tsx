@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  BoundingSphere,
   Cartesian2,
   Cartesian3,
   Cartographic,
   Color,
+  CustomHeightmapTerrainProvider,
+  EllipsoidTerrainProvider,
   type Entity,
+  HeadingPitchRange,
   LabelStyle,
   ImageryLayer,
   Math as CesiumMath,
@@ -18,6 +22,7 @@ import {
   UrlTemplateImageryProvider,
   VerticalOrigin,
   Viewer,
+  WebMercatorTilingScheme,
   type ImageryProvider,
 } from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
@@ -27,6 +32,7 @@ import type { LayerDetail, PointQueryResponse, RenderParams } from "../types/api
 import { formatCoordinates, formatNumber, pluralTiles } from "../utils/format";
 import { boundsContain } from "../utils/geo";
 import { observeTileResources, perfStore } from "../utils/perf";
+import { HEIGHTMAP_SIZE, makeHeightCallback, mockHeights, terrainBase } from "../utils/terrain";
 import { renderMockTile } from "../utils/mockTiles";
 import { buildTileUrlTemplate } from "../utils/tileUrl";
 import styles from "./GlobeViewer.module.css";
@@ -55,6 +61,14 @@ export interface GlobeOutline {
   empty: boolean;
 }
 
+/** A DEM shown as the globe surface. */
+export interface GlobeTerrain {
+  layer: LayerDetail;
+  exaggeration: number;
+  /** Demo data: heights are drawn in the browser instead of fetched. */
+  mock: boolean;
+}
+
 interface GlobeViewerProps {
   /** Ordered stack: index 0 is drawn on top. */
   layers: GlobeLayerState[];
@@ -63,6 +77,7 @@ interface GlobeViewerProps {
   mockMode: boolean;
   colormaps: Record<string, string[]>;
   outlines?: GlobeOutline[];
+  terrain?: GlobeTerrain | null;
 }
 
 type BasemapId = "osm" | "topo" | "osm-dim";
@@ -183,6 +198,7 @@ export function GlobeViewer({
   mockMode,
   colormaps,
   outlines = [],
+  terrain = null,
 }: GlobeViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<Viewer | null>(null);
@@ -238,7 +254,11 @@ export function GlobeViewer({
   handleClickRef.current = (position: Cartesian2) => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
-    const cartesian = viewer.camera.pickEllipsoid(position, viewer.scene.globe.ellipsoid);
+    // With relief on, the click hits the terrain surface, not the ellipsoid under it.
+    const ray = terrainRef.current ? viewer.camera.getPickRay(position) : undefined;
+    const cartesian =
+      (ray && viewer.scene.globe.pick(ray, viewer.scene)) ??
+      viewer.camera.pickEllipsoid(position, viewer.scene.globe.ellipsoid);
     if (!cartesian) return;
     const carto = Cartographic.fromCartesian(cartesian);
     const lon = CesiumMath.toDegrees(carto.longitude);
@@ -531,6 +551,94 @@ export function GlobeViewer({
     // Opacity, visibility and order changes do not trigger a frame by themselves.
     viewer.scene.requestRender();
   }, [layers, apiBaseUrl, colormapsVersion, flushRetiring]);
+
+  const terrainRef = useRef(terrain);
+  terrainRef.current = terrain;
+  const terrainKey = terrain
+    ? `${terrain.layer.id}|${(terrain.layer.bounds_wgs84 ?? []).join(",")}|${terrain.mock}`
+    : "";
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    const current = terrainRef.current;
+    if (!viewer || viewer.isDestroyed() || !current?.layer.bounds_wgs84) return;
+    const { layer, mock } = current;
+    const bounds = layer.bounds_wgs84 as [number, number, number, number];
+    const tilingScheme = new WebMercatorTilingScheme();
+    const tileRect = (x: number, y: number, level: number): [number, number, number, number] => {
+      const r = tilingScheme.tileXYToRectangle(x, y, level);
+      return [
+        CesiumMath.toDegrees(r.west),
+        CesiumMath.toDegrees(r.south),
+        CesiumMath.toDegrees(r.east),
+        CesiumMath.toDegrees(r.north),
+      ];
+    };
+    let warned = false;
+    const base = terrainBase(layer);
+    viewer.terrainProvider = new CustomHeightmapTerrainProvider({
+      width: HEIGHTMAP_SIZE,
+      height: HEIGHTMAP_SIZE,
+      tilingScheme,
+      callback: makeHeightCallback({
+        bounds,
+        base,
+        tileRect,
+        fetchHeights: mock
+          ? async (level, x, y) => mockHeights(tileRect(x, y, level), layer)
+          : async (level, x, y) => {
+              const url = `${apiBaseUrl.replace(/\/+$/, "")}/tiles/${encodeURIComponent(
+                layer.id,
+              )}/terrain/${level}/${x}/${y}.f32`;
+              const response = await fetch(url);
+              if (!response.ok) throw new Error(`HTTP ${response.status}`);
+              return new Float32Array(await response.arrayBuffer());
+            },
+        onError: (error) => {
+          // One line per layer is enough: the failed tiles stay flat, the globe keeps working.
+          if (!warned) console.warn(`Relief tiles of ${layer.name} failed`, error);
+          warned = true;
+        },
+      }),
+    });
+
+    // Look at the relief from the side: straight down a DEM looks like a flat picture.
+    const [west, south, east, north] = bounds;
+    const radius = Math.max(
+      Cartesian3.distance(
+        Cartesian3.fromDegrees(west, south),
+        Cartesian3.fromDegrees(east, north),
+      ) / 2,
+      50,
+    );
+    const stat = layer.bands_stats[0];
+    const relief = stat ? Math.max(0, stat.max - base) * current.exaggeration : 0;
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    viewer.camera.flyToBoundingSphere(
+      new BoundingSphere(
+        Cartesian3.fromDegrees((west + east) / 2, (south + north) / 2, relief / 2),
+        radius,
+      ),
+      {
+        offset: new HeadingPitchRange(0, CesiumMath.toRadians(-35), radius * 2.4),
+        duration: reduceMotion ? 0 : 1.6,
+      },
+    );
+    viewer.scene.requestRender();
+    return () => {
+      if (viewer.isDestroyed()) return;
+      viewer.terrainProvider = new EllipsoidTerrainProvider();
+      viewer.scene.verticalExaggeration = 1;
+      viewer.scene.requestRender();
+    };
+  }, [terrainKey, apiBaseUrl]);
+
+  const exaggeration = terrain?.exaggeration ?? 1;
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed() || !terrainKey) return;
+    viewer.scene.verticalExaggeration = exaggeration;
+    viewer.scene.requestRender();
+  }, [exaggeration, terrainKey]);
 
   const outlineKey = outlines
     .map((o) => `${o.id}:${o.empty ? 1 : 0}:${o.bounds.join(",")}`)
