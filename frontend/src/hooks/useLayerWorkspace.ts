@@ -635,8 +635,9 @@ export function useLayerWorkspace(mockMode: boolean) {
         setTerrainLayerId(null);
         return;
       }
+      // The world-only relief mode is gone: an old "__global__" value means relief off.
       if (id === GLOBAL_TERRAIN_ID) {
-        setGlobalTerrain(true);
+        setGlobalTerrain(false);
         terrainLayerIdRef.current = null;
         setTerrainLayerId(null);
         return;
@@ -649,12 +650,10 @@ export function useLayerWorkspace(mockMode: boolean) {
       }
       const cachedDetail = detailsRef.current[id];
       if (cachedDetail && !hasValidElevationData(cachedDetail)) {
-        setGlobalTerrain(true);
+        setGlobalTerrain(false);
         terrainLayerIdRef.current = null;
         setTerrainLayerId(null);
-        pushToast(
-          `В слое «${cachedDetail.name}» нет валидных высот — используется глобальный 3D-рельеф`,
-        );
+        pushToast(`В слое «${cachedDetail.name}» нет валидных высот, 3D-рельеф не включён`);
         return;
       }
       setGlobalTerrain(true);
@@ -669,11 +668,10 @@ export function useLayerWorkspace(mockMode: boolean) {
           return;
         }
         if (!hasValidElevationData(detail)) {
+          setGlobalTerrain(false);
           terrainLayerIdRef.current = null;
           setTerrainLayerId(null);
-          pushToast(
-            `В слое «${detail.name}» нет валидных высот — используется глобальный 3D-рельеф`,
-          );
+          pushToast(`В слое «${detail.name}» нет валидных высот, 3D-рельеф не включён`);
           return;
         }
         patchView(id, { visible: true });

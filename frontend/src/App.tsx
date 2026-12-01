@@ -25,7 +25,6 @@ import { useLayerWorkspace } from "./hooks/useLayerWorkspace";
 import type { HealthResponse, RenderParams } from "./types/api";
 import { colormapLookup } from "./utils/colormap";
 import { hasNoValidPixels } from "./utils/datum";
-import { GLOBAL_TERRAIN_ID } from "./utils/terrainHelpers";
 import { PENDING_STATUSES, formatPercent } from "./utils/format";
 import { applyTheme, initialTheme, type Theme } from "./utils/theme";
 
@@ -144,7 +143,6 @@ export function App() {
     handleUploaded,
     setTerrainLayer,
     updateRenderParams,
-    globalTerrain,
   } = ws;
 
   const handleFlyTo = useCallback(
@@ -180,9 +178,9 @@ export function App() {
   const handleToggleTerrain = useCallback(
     (active: boolean) => {
       if (!selectedId) return;
-      setTerrainLayer(active ? selectedId : globalTerrain ? GLOBAL_TERRAIN_ID : null);
+      setTerrainLayer(active ? selectedId : null);
     },
-    [selectedId, globalTerrain, setTerrainLayer],
+    [selectedId, setTerrainLayer],
   );
   const uploadNode = useMemo(
     () => <UploadDropzone key={String(mockMode)} onUploaded={handleUploaded} />,

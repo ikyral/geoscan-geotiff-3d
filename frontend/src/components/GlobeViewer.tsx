@@ -26,6 +26,7 @@ import {
   Viewer,
   type ImageryProvider,
 } from "cesium";
+import { PITCH_OBLIQUE_RAD } from "../utils/compass";
 import { MapCompass } from "./MapCompass";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 
@@ -35,7 +36,6 @@ import {
   computeLayerCameraFraming,
   DEFAULT_TERRAIN_TILE_SIZE,
   DemTerrainProvider,
-  GLOBAL_TERRAIN_ID,
   hasValidElevationData,
   isTerrainCapable,
   LOCAL_DEM_NODATA_SENTINEL,
@@ -1053,7 +1053,8 @@ export const GlobeViewer = memo(function GlobeViewer({
         if (flySeq !== flySeqRef.current || viewer.isDestroyed()) return;
 
         const headingRad = CesiumMath.toRadians(25);
-        const pitchRad = CesiumMath.toRadians(framing.pitchDeg);
+        // Same tilt as the compass 3D button.
+        const pitchRad = PITCH_OBLIQUE_RAD;
         const guard: FlyClearanceGuard | null = isGlobalActive
           ? {
               centerCarto,
@@ -1135,13 +1136,10 @@ export const GlobeViewer = memo(function GlobeViewer({
               <span className={ui.hint}>3D-рельеф</span>
               <select
                 className={ui.select}
-                value={
-                  terrainLayerId ?? terrainLayer?.id ?? (globalTerrain ? GLOBAL_TERRAIN_ID : "")
-                }
+                value={terrainLayerId ?? terrainLayer?.id ?? ""}
                 onChange={(e) => onSelectTerrain?.(e.target.value || null)}
               >
-                <option value="">Плоский глобус</option>
-                <option value={GLOBAL_TERRAIN_ID}>Глобальный (весь мир)</option>
+                <option value="">Выключен</option>
                 {terrainCandidates.length > 0 && (
                   <optgroup label="Локальный DEM поверх мирового">
                     {terrainCandidates.map((item) => (
