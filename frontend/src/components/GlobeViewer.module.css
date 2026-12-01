@@ -83,7 +83,7 @@
   flex-direction: column;
   align-items: flex-end;
   gap: var(--sp-2);
-  width: min(320px, calc(100% - 24px));
+  width: min(320px, calc(100% - 72px));
   z-index: 2;
   pointer-events: none;
 }

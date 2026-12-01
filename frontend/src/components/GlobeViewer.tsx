@@ -84,13 +84,6 @@ export interface GlobeOutline {
   empty: boolean;
 }
 
-/** A DEM shown as the globe surface. */
-export interface GlobeTerrain {
-  layer: LayerDetail;
-  /** Demo data: heights are drawn in the browser instead of fetched. */
-  mock: boolean;
-}
-
 interface GlobeViewerProps {
   /** Ordered stack: index 0 is drawn on top. */
   layers: GlobeLayerState[];

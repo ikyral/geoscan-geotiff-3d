@@ -232,20 +232,20 @@ export function useLayerWorkspace(mockMode: boolean) {
           });
         }
       }
-      // A selected layer that left the catalog (pruned by a rescan, deleted in another tab)
-      // would leave the inspector on "Загружаю сведения…" forever.
-      setSelectedId((prev) => (prev && !list.some((l) => l.id === prev) ? null : prev));
       const byId = new Map(list.map((l) => [l.id, l]));
       setListLoaded(true);
       const nextSummaries = Object.fromEntries(byId);
       summariesRef.current = nextSummaries;
       setSummaries(nextSummaries);
+      // A selected layer that left the catalog (pruned by a rescan, deleted in another tab)
+      // would leave the inspector on "Загружаю сведения…" forever.
       setSelectedId((prev) => (prev && byId.has(prev) ? prev : null));
       if (terrainLayerIdRef.current) {
         const terrainSummary = byId.get(terrainLayerIdRef.current);
         if (!terrainSummary || !isTerrainCapable(terrainSummary)) {
           terrainLayerIdRef.current = null;
           setTerrainLayerId(null);
+          setGlobalTerrain(false);
         }
       }
       setOrder((prev) => mergeOrder(prev, list));
@@ -551,7 +551,10 @@ export function useLayerWorkspace(mockMode: boolean) {
       autoShowRef.current.delete(id);
       seededRef.current.delete(id);
       setSelectedId((prev) => (prev === id ? null : prev));
-      if (terrainLayerIdRef.current === id) terrainLayerIdRef.current = null;
+      if (terrainLayerIdRef.current === id) {
+        terrainLayerIdRef.current = null;
+        setGlobalTerrain(false);
+      }
       setTerrainLayerId((prev) => (prev === id ? null : prev));
       summariesRef.current = omit(summariesRef.current, id);
       setSummaries((prev) => omit(prev, id));
@@ -644,6 +647,7 @@ export function useLayerWorkspace(mockMode: boolean) {
       }
       const existing = summariesRef.current[id];
       if (existing && !isTerrainCapable(existing)) {
+        setGlobalTerrain(false);
         terrainLayerIdRef.current = null;
         setTerrainLayerId(null);
         return;
@@ -663,6 +667,7 @@ export function useLayerWorkspace(mockMode: boolean) {
       void ensureDetail(id).then((detail) => {
         if (terrainLayerIdRef.current !== id) return;
         if (!detail || !isTerrainCapable(detail)) {
+          setGlobalTerrain(false);
           terrainLayerIdRef.current = null;
           setTerrainLayerId(null);
           return;

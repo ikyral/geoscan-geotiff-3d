@@ -483,21 +483,42 @@ export class DemTerrainProvider implements TerrainProvider {
         : globalSource.sampleRect(rect, level, this.size)
       : null;
 
+    const applyOffset = (heights: Float32Array, offset: number): void => {
+      if (offset === 0) return;
+      for (let i = 0; i < heights.length; i += 1) {
+        if (isValidLocalHeight(heights[i])) heights[i] += offset;
+      }
+    };
+
     const activeLayer = this.layer;
     const offsetPromise =
       this.globalReachable === "offline" ? Promise.resolve(0) : this.alignToWorld(globalSource);
     return localHeightsPromise.then(async (localHeights) => {
       const offset = await offsetPromise;
-      if (offset !== 0 && this.globalReachable !== "offline") {
-        for (let i = 0; i < localHeights.length; i += 1) {
-          if (isValidLocalHeight(localHeights[i])) localHeights[i] += offset;
-        }
-      }
       const allValid = isAllValidLocal(localHeights);
       let buffer: Float32Array;
 
-      if (allValid && this.globalReachable === "online") {
-        buffer = localHeights;
+      if (this.globalReachable === "online") {
+        applyOffset(localHeights, offset);
+        if (allValid) {
+          buffer = localHeights;
+        } else {
+          const globalRes = await (parallelGlobalPromise ??
+            (request
+              ? globalSource.sampleRect(rect, level, this.size, request)
+              : globalSource.sampleRect(rect, level, this.size)));
+          if (globalRes.hasData) {
+            buffer = blendLocalDemOntoBase(globalRes.heights, localHeights, this.size);
+          } else {
+            // Absolute heights; holes settle to the DEM minimum instead of the missing base.
+            const minBase = (activeLayer ? computeDemElevationStats(activeLayer).min : 0) + offset;
+            buffer = blendLocalDemOntoBase(
+              new Float32Array(this.size * this.size).fill(minBase),
+              localHeights,
+              this.size,
+            );
+          }
+        }
       } else if (this.globalReachable === "offline") {
         buffer = applyOfflineShiftAndBlend(localHeights, activeLayer, this.size, allValid);
       } else {
@@ -510,10 +531,12 @@ export class DemTerrainProvider implements TerrainProvider {
         if (globalRes.hasData) this.globalReachable = "online";
         else if (this.globalReachable === "unknown") this.globalReachable = "offline";
         if (globalRes.hasData) {
+          applyOffset(localHeights, offset);
           buffer = allValid
             ? localHeights
             : blendLocalDemOntoBase(globalRes.heights, localHeights, this.size);
         } else if (this.globalReachable === "online") {
+          applyOffset(localHeights, offset);
           // Absolute heights; holes settle to the DEM minimum instead of the missing base.
           const minBase = (activeLayer ? computeDemElevationStats(activeLayer).min : 0) + offset;
           buffer = allValid
@@ -576,7 +599,11 @@ export class DemTerrainProvider implements TerrainProvider {
         latDeg <= north &&
         splitLonIntervals(west, east).some(([w, e]) => lonDeg >= w && lonDeg <= e)
       ) {
-        return computeDemElevationStats(this.layer).mean + this.verticalOffset;
+        const offset =
+          this.globalSource && this.globalReachable !== "offline"
+            ? await this.alignToWorld(this.globalSource)
+            : this.verticalOffset;
+        return computeDemElevationStats(this.layer).mean + offset;
       }
     }
     if (this.globalSource) {

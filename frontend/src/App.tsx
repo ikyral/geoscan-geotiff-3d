@@ -135,15 +135,8 @@ export function App() {
   const selected = ws.selectedDetail;
   const selectedId = selected?.id ?? null;
   const selectedParams = selected ? ws.renderParams[selected.id] : undefined;
-  const {
-    flyTo,
-    deleteLayer,
-    rescan,
-    retry,
-    handleUploaded,
-    setTerrainLayer,
-    updateRenderParams,
-  } = ws;
+  const { flyTo, deleteLayer, rescan, retry, handleUploaded, setTerrainLayer, updateRenderParams } =
+    ws;
 
   const handleFlyTo = useCallback(
     (id: string) => {
@@ -345,7 +338,10 @@ export function App() {
           type="button"
           className={`${ui.iconBtn} ${styles.inspectorClose}`}
           aria-label="Закрыть панель свойств"
-          onClick={() => setInspectorOpen(false)}
+          onClick={() => {
+            setInspectorOpen(false);
+            inspectorToggleRef.current?.focus();
+          }}
         >
           ×
         </button>

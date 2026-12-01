@@ -1,7 +1,7 @@
 import { RequestState, type Request } from "cesium";
 import type { DegreeRectangle } from "./mockTiles";
 
-export const TERRARIUM_URL_TEMPLATE =
+const TERRARIUM_URL_TEMPLATE =
   "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
 export const TERRARIUM_MAX_ZOOM = 11;
 export const TERRARIUM_TILE_SIZE = 256;
@@ -11,7 +11,7 @@ const DEFAULT_CACHE_ENTRIES = 256;
 const DEFAULT_MAX_CONCURRENT_FETCHES = 16;
 const DEFAULT_MAX_BACKGROUND_FETCHES = 4;
 const MAX_PRELOAD_TILES_PER_LEVEL = 16;
-export const DEFAULT_FETCH_TIMEOUT_MS = 3500;
+const DEFAULT_FETCH_TIMEOUT_MS = 3500;
 const CIRCUIT_FAILURE_THRESHOLD = 3;
 const CIRCUIT_COOLDOWN_MS = 20_000;
 
@@ -83,10 +83,7 @@ export function decodeTerrariumRgbaBuffer(
 }
 
 /** Convert WGS84 longitude/latitude (degrees) to normalized WebMercator [0, 1] coordinates. */
-export function lonLatToMercatorNormalized(
-  lonDeg: number,
-  latDeg: number,
-): { nx: number; ny: number } {
+function lonLatToMercatorNormalized(lonDeg: number, latDeg: number): { nx: number; ny: number } {
   const clampedLon = clamp(lonDeg, -180, 180);
   const clampedLat = clamp(latDeg, -MAX_MERCATOR_LAT_DEG, MAX_MERCATOR_LAT_DEG);
   const nx = (clampedLon + 180) / 360;
@@ -495,7 +492,11 @@ export class TerrariumTileSource implements GlobalTerrainSource {
         start = runLoad("low");
       } else {
         start = this.acquireLowSlot(signal).then((granted) => {
-          if (!granted || gen !== this.generation || signal?.aborted) return null;
+          if (!granted) return null;
+          if (gen !== this.generation || signal?.aborted) {
+            this.releaseSlot("low");
+            return null;
+          }
           return runLoad("low");
         });
       }
@@ -504,7 +505,11 @@ export class TerrariumTileSource implements GlobalTerrainSource {
       start = runLoad("high");
     } else {
       start = this.acquireHighSlot(request).then((granted) => {
-        if (!granted || gen !== this.generation) return null;
+        if (!granted) return null;
+        if (gen !== this.generation || request?.state === RequestState.CANCELLED) {
+          this.releaseSlot("high");
+          return null;
+        }
         return runLoad("high");
       });
     }
