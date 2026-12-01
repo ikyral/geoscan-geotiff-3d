@@ -102,3 +102,6 @@ async def test_truncated_cog_upload_is_400_with_reason(
     assert "truncated" in resp.json()["detail"]
     listed = await api_client.get("/api/layers")
     assert listed.json() == []
+    # The rejected upload must not leave a staged file behind.
+    uploads = tmp_path / "storage" / "uploads"
+    assert not uploads.exists() or list(uploads.iterdir()) == []
