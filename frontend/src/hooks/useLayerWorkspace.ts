@@ -70,7 +70,7 @@ export function useLayerWorkspace(mockMode: boolean) {
   const [viewState, setViewState] = useState<Record<string, LayerViewState>>({});
   const [renderParams, setRenderParams] = useState<Record<string, RenderParams>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [globalTerrain, setGlobalTerrain] = useState<boolean>(true);
+  const [globalTerrain, setGlobalTerrain] = useState<boolean>(false);
   const [terrainLayerId, setTerrainLayerId] = useState<string | null>(null);
   const [terrainExaggeration, setTerrainExaggerationState] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
@@ -300,7 +300,7 @@ export function useLayerWorkspace(mockMode: boolean) {
     setViewState({});
     setRenderParams({});
     setSelectedId(null);
-    setGlobalTerrain(true);
+    setGlobalTerrain(false);
     terrainLayerIdRef.current = null;
     setTerrainLayerId(null);
     setTerrainExaggerationState(1);

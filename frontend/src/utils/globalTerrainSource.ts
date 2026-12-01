@@ -1,3 +1,4 @@
+import { RequestState, type Request } from "cesium";
 import type { DegreeRectangle } from "./mockTiles";
 
 export const TERRARIUM_URL_TEMPLATE =
@@ -6,8 +7,10 @@ export const TERRARIUM_MAX_ZOOM = 11;
 export const TERRARIUM_TILE_SIZE = 256;
 export const MAX_MERCATOR_LAT_DEG = 85.05112877980659;
 
-const DEFAULT_CACHE_ENTRIES = 64;
-const DEFAULT_MAX_CONCURRENT_FETCHES = 12;
+const DEFAULT_CACHE_ENTRIES = 256;
+const DEFAULT_MAX_CONCURRENT_FETCHES = 16;
+const DEFAULT_MAX_BACKGROUND_FETCHES = 4;
+const MAX_PRELOAD_TILES_PER_LEVEL = 16;
 export const DEFAULT_FETCH_TIMEOUT_MS = 3500;
 const CIRCUIT_FAILURE_THRESHOLD = 3;
 const CIRCUIT_COOLDOWN_MS = 20_000;
@@ -23,8 +26,11 @@ export interface GlobalTerrainSource {
     rect: DegreeRectangle,
     geoLevel: number,
     size: number,
+    request?: Request,
   ): Promise<GlobalTerrainSampleResult>;
   samplePoint(lonDeg: number, latDeg: number, zoom?: number): Promise<number | null>;
+  preloadRect?(rect: DegreeRectangle, geoLevel: number, signal?: AbortSignal): Promise<void>;
+  cancelPreloads?(): void;
   clear(): void;
 }
 
@@ -42,6 +48,7 @@ export interface TerrariumTileSourceOptions {
   urlTemplate?: string;
   maxCacheEntries?: number;
   maxConcurrentFetches?: number;
+  maxBackgroundFetches?: number;
   fetchTimeoutMs?: number;
   tileLoader?: TerrariumTileLoader;
 }
@@ -220,9 +227,20 @@ export function sampleTerrariumGrid(
   return sampleTerrariumGridIndexed(rect, size, zoom, gridTiles, bounds);
 }
 
+interface HighQueueEntry {
+  priority: number;
+  request?: Request;
+  resolve: (granted: boolean) => void;
+}
+
+interface LowQueueEntry {
+  signal?: AbortSignal;
+  resolve: (granted: boolean) => void;
+}
+
 /**
  * Browser client for AWS Open Data Mapzen Terrarium elevation PNG tiles with LRU caching,
- * bounded fetch concurrency, cancellation on `clear()`, and single-flight request deduplication.
+ * bounded fetch concurrency, priority scheduling, cancellation on `clear()`, and single-flight request deduplication.
  */
 export class TerrariumTileSource implements GlobalTerrainSource {
   readonly maxGeoLevel = TERRARIUM_MAX_ZOOM + 1;
@@ -230,14 +248,17 @@ export class TerrariumTileSource implements GlobalTerrainSource {
   private readonly urlTemplate: string;
   private readonly maxCacheEntries: number;
   private readonly maxConcurrentFetches: number;
+  private readonly maxBackgroundFetches: number;
   private readonly fetchTimeoutMs: number;
   private readonly customLoader?: TerrariumTileLoader;
   private readonly cache = new Map<string, Float32Array>();
   private readonly inflight = new Map<string, Promise<Float32Array | null>>();
-  private readonly fetchQueue: Array<(granted: boolean) => void> = [];
+  private readonly highQueue: HighQueueEntry[] = [];
+  private readonly lowQueue: LowQueueEntry[] = [];
   private readonly activeControllers = new Set<AbortController>();
   private generation = 0;
   private activeFetches = 0;
+  private activeLowFetches = 0;
   private consecutiveFailures = 0;
   private circuitOpenUntil = 0;
   private scratchCtx:
@@ -249,6 +270,13 @@ export class TerrariumTileSource implements GlobalTerrainSource {
     this.maxConcurrentFetches = Math.max(
       1,
       options.maxConcurrentFetches ?? DEFAULT_MAX_CONCURRENT_FETCHES,
+    );
+    this.maxBackgroundFetches = Math.max(
+      1,
+      Math.min(
+        this.maxConcurrentFetches,
+        options.maxBackgroundFetches ?? DEFAULT_MAX_BACKGROUND_FETCHES,
+      ),
     );
     this.fetchTimeoutMs = Math.max(0, options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS);
     this.customLoader = options.tileLoader;
@@ -262,6 +290,7 @@ export class TerrariumTileSource implements GlobalTerrainSource {
     rect: DegreeRectangle,
     geoLevel: number,
     size: number,
+    request?: Request,
   ): Promise<GlobalTerrainSampleResult> {
     const bounds = terrariumTilesForGeographicRect(rect, geoLevel);
     if (!bounds) {
@@ -271,7 +300,7 @@ export class TerrariumTileSource implements GlobalTerrainSource {
     const tileRequests: Array<Promise<Float32Array | null>> = [];
     for (let ty = bounds.minTy; ty <= bounds.maxTy; ty += 1) {
       for (let tx = bounds.minTx; tx <= bounds.maxTx; tx += 1) {
-        tileRequests.push(this.getTile(bounds.zoom, tx, ty));
+        tileRequests.push(this.getTile(bounds.zoom, tx, ty, { priority: "high", request }));
       }
     }
 
@@ -285,6 +314,32 @@ export class TerrariumTileSource implements GlobalTerrainSource {
       heights: sampleTerrariumGridIndexed(rect, size, bounds.zoom, loaded, bounds),
       hasData: true,
     };
+  }
+
+  async preloadRect(rect: DegreeRectangle, geoLevel: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || this.isCircuitOpen) return;
+    const rawBounds = terrariumTilesForGeographicRect(rect, geoLevel);
+    if (!rawBounds) return;
+
+    const bounds = trimBoundsToBudget(rawBounds, rect, MAX_PRELOAD_TILES_PER_LEVEL);
+    const pending: Array<Promise<Float32Array | null>> = [];
+    for (let ty = bounds.minTy; ty <= bounds.maxTy; ty += 1) {
+      for (let tx = bounds.minTx; tx <= bounds.maxTx; tx += 1) {
+        if (signal?.aborted) break;
+        const key = `${bounds.zoom}/${tx}/${ty}`;
+        if (this.cache.has(key) || this.inflight.has(key)) continue;
+        pending.push(this.getTile(bounds.zoom, tx, ty, { priority: "low", signal }));
+      }
+    }
+    if (pending.length > 0) {
+      await Promise.allSettled(pending);
+    }
+  }
+
+  cancelPreloads(): void {
+    for (const entry of this.lowQueue.splice(0)) {
+      entry.resolve(false);
+    }
   }
 
   async samplePoint(lonDeg: number, latDeg: number, zoom = 10): Promise<number | null> {
@@ -313,31 +368,93 @@ export class TerrariumTileSource implements GlobalTerrainSource {
       controller.abort();
     }
     this.activeControllers.clear();
-    for (const resolve of this.fetchQueue.splice(0)) {
-      resolve(false);
+    for (const entry of this.highQueue.splice(0)) {
+      entry.resolve(false);
+    }
+    for (const entry of this.lowQueue.splice(0)) {
+      entry.resolve(false);
     }
     this.cache.clear();
     this.inflight.clear();
   }
 
-  private acquireQueuedSlot(): Promise<boolean> {
+  private acquireHighSlot(request?: Request): Promise<boolean> {
+    const priority =
+      request && typeof request.priority === "number" && Number.isFinite(request.priority)
+        ? request.priority
+        : Number.POSITIVE_INFINITY;
     return new Promise<boolean>((resolve) => {
-      this.fetchQueue.push(resolve);
+      this.highQueue.push({ priority, request, resolve });
     });
   }
 
-  private releaseSlot(): void {
-    const next = this.fetchQueue.shift();
-    if (next) {
-      next(true);
-      return;
-    }
+  private acquireLowSlot(signal?: AbortSignal): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      this.lowQueue.push({ signal, resolve });
+    });
+  }
+
+  private releaseSlot(kind: "high" | "low"): void {
     if (this.activeFetches > 0) {
       this.activeFetches -= 1;
     }
+    if (kind === "low" && this.activeLowFetches > 0) {
+      this.activeLowFetches -= 1;
+    }
+
+    // Drain cancelled foreground requests without consuming a slot.
+    while (this.highQueue.length > 0) {
+      let bestIdx = -1;
+      let bestPriority = Number.POSITIVE_INFINITY;
+      for (let i = this.highQueue.length - 1; i >= 0; i -= 1) {
+        const entry = this.highQueue[i];
+        if (entry.request?.state === RequestState.CANCELLED) {
+          this.highQueue.splice(i, 1);
+          entry.resolve(false);
+          if (bestIdx > i) bestIdx -= 1;
+          continue;
+        }
+        if (bestIdx === -1 || entry.priority < bestPriority) {
+          bestIdx = i;
+          bestPriority = entry.priority;
+        }
+      }
+      if (bestIdx !== -1) {
+        const [chosen] = this.highQueue.splice(bestIdx, 1);
+        this.activeFetches += 1;
+        chosen.resolve(true);
+        return;
+      }
+    }
+
+    while (
+      this.lowQueue.length > 0 &&
+      this.activeFetches < this.maxConcurrentFetches &&
+      this.activeLowFetches < this.maxBackgroundFetches
+    ) {
+      const nextLow = this.lowQueue.shift()!;
+      if (nextLow.signal?.aborted) {
+        nextLow.resolve(false);
+        continue;
+      }
+      this.activeFetches += 1;
+      this.activeLowFetches += 1;
+      nextLow.resolve(true);
+      return;
+    }
   }
 
-  private getTile(z: number, x: number, y: number): Promise<Float32Array | null> {
+  private getTile(
+    z: number,
+    x: number,
+    y: number,
+    options: { priority?: "high" | "low"; request?: Request; signal?: AbortSignal } = {},
+  ): Promise<Float32Array | null> {
+    const { priority = "high", request, signal } = options;
+    if (request?.state === RequestState.CANCELLED || signal?.aborted) {
+      return Promise.resolve(null);
+    }
+
     const key = `${z}/${x}/${y}`;
     const cached = this.cache.get(key);
     if (cached) {
@@ -351,25 +468,46 @@ export class TerrariumTileSource implements GlobalTerrainSource {
     if (active) return active;
 
     const gen = this.generation;
-    const runLoad = async (): Promise<Float32Array | null> => {
+    const runLoad = async (slotKind: "high" | "low"): Promise<Float32Array | null> => {
       try {
-        const heights = await this.loadTile(z, x, y, gen);
+        if (request?.state === RequestState.CANCELLED || signal?.aborted) {
+          return null;
+        }
+        const heights = await this.loadTile(z, x, y, gen, signal);
         if (heights && gen === this.generation) {
           this.setCached(key, heights);
         }
         return gen === this.generation ? heights : null;
       } finally {
-        this.releaseSlot();
+        this.releaseSlot(slotKind);
       }
     };
 
-    const start =
-      this.activeFetches < this.maxConcurrentFetches
-        ? ((this.activeFetches += 1), runLoad())
-        : this.acquireQueuedSlot().then((granted) => {
-            if (!granted || gen !== this.generation) return null;
-            return runLoad();
-          });
+    let start: Promise<Float32Array | null>;
+    if (priority === "low") {
+      if (
+        this.activeFetches < this.maxConcurrentFetches &&
+        this.activeLowFetches < this.maxBackgroundFetches &&
+        this.highQueue.length === 0
+      ) {
+        this.activeFetches += 1;
+        this.activeLowFetches += 1;
+        start = runLoad("low");
+      } else {
+        start = this.acquireLowSlot(signal).then((granted) => {
+          if (!granted || gen !== this.generation || signal?.aborted) return null;
+          return runLoad("low");
+        });
+      }
+    } else if (this.activeFetches < this.maxConcurrentFetches) {
+      this.activeFetches += 1;
+      start = runLoad("high");
+    } else {
+      start = this.acquireHighSlot(request).then((granted) => {
+        if (!granted || gen !== this.generation) return null;
+        return runLoad("high");
+      });
+    }
 
     const promise = start
       .catch(() => null)
@@ -407,8 +545,9 @@ export class TerrariumTileSource implements GlobalTerrainSource {
     x: number,
     y: number,
     gen: number,
+    externalSignal?: AbortSignal,
   ): Promise<Float32Array | null> {
-    if (gen !== this.generation) return null;
+    if (gen !== this.generation || externalSignal?.aborted) return null;
     if (this.customLoader) {
       return this.customLoader(z, x, y);
     }
@@ -422,9 +561,15 @@ export class TerrariumTileSource implements GlobalTerrainSource {
 
     const controller = new AbortController();
     this.activeControllers.add(controller);
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+    let timedOut = false;
     const timeoutId =
       this.fetchTimeoutMs > 0
-        ? setTimeout(() => controller.abort(), this.fetchTimeoutMs)
+        ? setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+          }, this.fetchTimeoutMs)
         : undefined;
     let response: Response;
     try {
@@ -446,7 +591,6 @@ export class TerrariumTileSource implements GlobalTerrainSource {
         bitmap = await createImageBitmap(blob);
         const ctx = this.getScratchContext();
         if (!ctx) return null;
-        ctx.clearRect(0, 0, TERRARIUM_TILE_SIZE, TERRARIUM_TILE_SIZE);
         ctx.drawImage(bitmap, 0, 0, TERRARIUM_TILE_SIZE, TERRARIUM_TILE_SIZE);
         const imageData = ctx.getImageData(0, 0, TERRARIUM_TILE_SIZE, TERRARIUM_TILE_SIZE);
         return decodeTerrariumRgbaBuffer(imageData.data, TERRARIUM_TILE_SIZE, TERRARIUM_TILE_SIZE);
@@ -454,11 +598,13 @@ export class TerrariumTileSource implements GlobalTerrainSource {
         bitmap?.close();
       }
     } catch {
-      if (gen === this.generation) {
+      const callerAborted = Boolean(externalSignal?.aborted) && !timedOut;
+      if (gen === this.generation && !callerAborted) {
         this.recordNetworkFailure();
       }
       return null;
     } finally {
+      externalSignal?.removeEventListener("abort", onExternalAbort);
       if (timeoutId !== undefined) clearTimeout(timeoutId);
       this.activeControllers.delete(controller);
     }
@@ -469,6 +615,7 @@ export class TerrariumTileSource implements GlobalTerrainSource {
     if (typeof OffscreenCanvas !== "undefined") {
       const canvas = new OffscreenCanvas(TERRARIUM_TILE_SIZE, TERRARIUM_TILE_SIZE);
       this.scratchCtx = canvas.getContext("2d", { willReadFrequently: true });
+      if (this.scratchCtx) this.scratchCtx.globalCompositeOperation = "copy";
       return this.scratchCtx;
     }
     if (typeof document !== "undefined") {
@@ -476,9 +623,44 @@ export class TerrariumTileSource implements GlobalTerrainSource {
       canvas.width = TERRARIUM_TILE_SIZE;
       canvas.height = TERRARIUM_TILE_SIZE;
       this.scratchCtx = canvas.getContext("2d", { willReadFrequently: true });
+      if (this.scratchCtx) this.scratchCtx.globalCompositeOperation = "copy";
       return this.scratchCtx;
     }
     this.scratchCtx = null;
     return null;
   }
+}
+
+function trimBoundsToBudget(
+  bounds: TerrariumTileBounds,
+  rect: DegreeRectangle,
+  maxTiles: number,
+): TerrariumTileBounds {
+  const spanX = bounds.maxTx - bounds.minTx + 1;
+  const spanY = bounds.maxTy - bounds.minTy + 1;
+  if (spanX * spanY <= maxTiles) return bounds;
+
+  const side = Math.max(1, Math.floor(Math.sqrt(maxTiles)));
+  const n = 1 << bounds.zoom;
+  const midLon = (rect.west + rect.east) * 0.5;
+  const midLat = (rect.south + rect.north) * 0.5;
+  const { nx, ny } = lonLatToMercatorNormalized(midLon, midLat);
+  const centerTx = clamp(Math.floor(nx * n), bounds.minTx, bounds.maxTx);
+  const centerTy = clamp(Math.floor(ny * n), bounds.minTy, bounds.maxTy);
+  const half = Math.floor(side / 2);
+
+  const minTx = clamp(
+    centerTx - half,
+    bounds.minTx,
+    Math.max(bounds.minTx, bounds.maxTx - side + 1),
+  );
+  const maxTx = Math.min(bounds.maxTx, minTx + side - 1);
+  const minTy = clamp(
+    centerTy - half,
+    bounds.minTy,
+    Math.max(bounds.minTy, bounds.maxTy - side + 1),
+  );
+  const maxTy = Math.min(bounds.maxTy, minTy + side - 1);
+
+  return { zoom: bounds.zoom, minTx, maxTx, minTy, maxTy };
 }

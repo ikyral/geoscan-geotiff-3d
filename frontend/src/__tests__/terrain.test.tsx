@@ -50,6 +50,12 @@ import {
 } from "../utils/globalTerrainSource";
 import { createMockGlobalTerrainSource, renderMockTerrainTile } from "../utils/mockTiles";
 import {
+  collectLocalDemPreloadUrls,
+  computePreloadLevels,
+  estimateGeoLevelForRect,
+  preloadLocalDemTiles,
+} from "../utils/terrainPreloader";
+import {
   computeDemElevationStats as helperComputeDemElevationStats,
   DEFAULT_TERRAIN_TILE_SIZE as HELPER_DEFAULT_SIZE,
   GLOBAL_TERRAIN_ID as HELPER_GLOBAL_ID,
@@ -219,7 +225,7 @@ describe("DemTerrainProvider", () => {
     });
 
     const [west, south, east, north] = dem.bounds_wgs84!;
-    const level = Math.max(provider.minFetchLevel, 12);
+    const level = Math.min(provider.maxLevel, 15);
     const tile = provider.tilingScheme.positionToTileXY(
       Cartographic.fromDegrees((west + east) / 2, (south + north) / 2),
       level,
@@ -248,7 +254,7 @@ describe("DemTerrainProvider", () => {
     });
 
     const [west, south, east, north] = dem.bounds_wgs84!;
-    const level = Math.max(provider.minFetchLevel, 12);
+    const level = Math.min(provider.maxLevel, 15);
     const tile = provider.tilingScheme.positionToTileXY(
       Cartographic.fromDegrees((west + east) / 2, (south + north) / 2),
       level,
@@ -411,10 +417,10 @@ describe("useLayerWorkspace terrain state", () => {
     rerender({ mock: false });
     await waitFor(() => expect(result.current.terrainLayerId).toBeNull());
     expect(result.current.terrainExaggeration).toBe(1);
-    expect(result.current.globalTerrain).toBe(true);
+    expect(result.current.globalTerrain).toBe(false);
   });
 
-  it("switches between global terrain, flat globe, local DEM auto-visibility, and rejects empty DEMs", async () => {
+  it("switches between flat globe, global terrain, local DEM auto-visibility, and rejects empty DEMs", async () => {
     const dem = getDemLayer();
     const emptyDem: LayerDetail = {
       ...dem,
@@ -441,6 +447,11 @@ describe("useLayerWorkspace terrain state", () => {
 
     const { result } = renderHook(() => useLayerWorkspace(false));
     await waitFor(() => expect(result.current.layers).toHaveLength(3));
+    expect(result.current.globalTerrain).toBe(false);
+    expect(result.current.terrainLayerId).toBeNull();
+
+    // Enable global terrain
+    act(() => result.current.setTerrainLayer(GLOBAL_TERRAIN_ID));
     expect(result.current.globalTerrain).toBe(true);
     expect(result.current.terrainLayerId).toBeNull();
 
@@ -776,7 +787,7 @@ describe("blendLocalDemOntoBase & hybrid DemTerrainProvider", () => {
     });
     expect(provider.maxLevel).toBeLessThanOrEqual(16);
 
-    const level = Math.max(provider.minFetchLevel, 12);
+    const level = Math.min(provider.maxLevel, 15);
     const tile = provider.tilingScheme.positionToTileXY(
       Cartographic.fromDegrees((west + east) / 2, (south + north) / 2),
       level,
@@ -1161,5 +1172,235 @@ describe("StyleControls & LayerCatalog 3D terrain UI", () => {
     const orthoCard = screen.getByTestId("layer-card-mock-rgb-banjaluka");
     expect(within(demCard).getByText("3D")).toBeInTheDocument();
     expect(within(orthoCard).queryByText("3D")).not.toBeInTheDocument();
+  });
+});
+
+describe("3D terrain optimization & background preloading", () => {
+  it("prioritizes foreground sampleRect over low-priority preloadRect, skips cancelled Requests, and ignores caller abort in circuit breaker", async () => {
+    const order: string[] = [];
+    const resolvers: Array<() => void> = [];
+    const tileBuf = new Float32Array(TERRARIUM_TILE_SIZE * TERRARIUM_TILE_SIZE).fill(310);
+
+    const loader = vi.fn(
+      (z: number, x: number, y: number) =>
+        new Promise<Float32Array | null>((resolve) => {
+          order.push(`${z}/${x}/${y}`);
+          resolvers.push(() => resolve(tileBuf));
+        }),
+    );
+
+    const source = new TerrariumTileSource({
+      tileLoader: loader,
+      maxConcurrentFetches: 1,
+      maxBackgroundFetches: 1,
+    });
+
+    // 1. Start two low-priority preload rects (1 occupies the single slot, 1 waits in lowQueue).
+    const preloadPromise1 = source.preloadRect({ west: 1, south: 1, east: 5, north: 5 }, 5);
+    const preloadPromise2 = source.preloadRect({ west: 25, south: 1, east: 29, north: 5 }, 5);
+    expect(loader).toHaveBeenCalledTimes(1);
+    const firstKey = order[0];
+
+    // 2. While preload is busy, issue a high-priority foreground request and a cancelled request.
+    const cancelledReq = Object.assign(new Request(), {
+      state: RequestState.CANCELLED,
+      priority: 1,
+    });
+    const cancelledRes = await source.sampleRect(
+      { west: 40, south: 10, east: 45, north: 15 },
+      5,
+      17,
+      cancelledReq,
+    );
+    expect(cancelledRes.hasData).toBe(false);
+
+    const fgReqLow = Object.assign(new Request(), { state: RequestState.ISSUED, priority: 10 });
+    const fgReqHigh = Object.assign(new Request(), { state: RequestState.ISSUED, priority: 0 });
+    const fgPromiseLow = source.sampleRect(
+      { west: 60, south: 1, east: 62, north: 2 },
+      6,
+      17,
+      fgReqLow,
+    );
+    const fgPromiseHigh = source.sampleRect(
+      { west: 80, south: 1, east: 82, north: 2 },
+      6,
+      17,
+      fgReqHigh,
+    );
+
+    // Finish the initial in-flight preload tile -> foreground priority 0 must run BEFORE priority 10 and queued preload2.
+    resolvers.shift()!();
+    await vi.waitFor(() => expect(loader).toHaveBeenCalledTimes(2));
+    expect(order[1].startsWith("5/")).toBe(true); // geoLevel 6 maps to Terrarium zoom 5
+    expect(order[1]).not.toBe(firstKey);
+
+    // Finish fgPromiseHigh -> fgPromiseLow must run BEFORE queued preload2.
+    resolvers.shift()!();
+    await vi.waitFor(() => expect(loader).toHaveBeenCalledTimes(3));
+    expect(order[2].startsWith("5/")).toBe(true);
+
+    // Finish fgPromiseLow -> queued preload2 (geoLevel 5 -> Terrarium zoom 4) now runs.
+    resolvers.shift()!();
+    await vi.waitFor(() => expect(loader).toHaveBeenCalledTimes(4));
+    expect(order[3].startsWith("4/")).toBe(true);
+
+    resolvers.shift()!();
+    const [resLow, resHigh] = await Promise.all([
+      fgPromiseLow,
+      fgPromiseHigh,
+      preloadPromise1,
+      preloadPromise2,
+    ]);
+    expect(resLow.hasData).toBe(true);
+    expect(resHigh.hasData).toBe(true);
+
+    // 3. Aborting preloadRect via caller AbortSignal must NOT trip the circuit breaker.
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      const signal = init?.signal as AbortSignal;
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      });
+    });
+    const abortSource = new TerrariumTileSource({ maxConcurrentFetches: 2, fetchTimeoutMs: 5000 });
+    const ac1 = new AbortController();
+    const p1 = abortSource.preloadRect({ west: 0, south: 0, east: 2, north: 2 }, 5, ac1.signal);
+    const p2 = abortSource.preloadRect({ west: 10, south: 0, east: 12, north: 2 }, 5, ac1.signal);
+    const p3 = abortSource.preloadRect({ west: 20, south: 0, east: 22, north: 2 }, 5, ac1.signal);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    ac1.abort();
+    await Promise.all([p1, p2, p3]);
+    expect(abortSource.isCircuitOpen).toBe(false);
+  });
+
+  it("uses localTileCache without network fetch, preserves cached Float32Array, and overlaps global sampleRect on edge tiles", async () => {
+    const dem = getDemLayer();
+    const [west, south, east, north] = dem.bounds_wgs84!;
+    const size = 17;
+    const localCache = new Map<string, Float32Array>();
+
+    const template = "http://example.test/terrain/{z}/{x}/{y}.f32";
+    const sampleRectSpy = vi.fn(async (_rect, _lvl, s: number) => ({
+      heights: new Float32Array(s * s).fill(100),
+      hasData: true,
+    }));
+    const globalSource: GlobalTerrainSource = {
+      maxGeoLevel: 12,
+      sampleRect: sampleRectSpy,
+      samplePoint: async () => 100,
+      clear: () => undefined,
+    };
+
+    const provider = new DemTerrainProvider({
+      layer: dem,
+      urlTemplate: template,
+      globalSource,
+      localTileCache: localCache,
+      size,
+    });
+
+    const level = Math.min(provider.maxLevel, 15);
+    const tile = provider.tilingScheme.positionToTileXY(
+      Cartographic.fromDegrees((west + east) / 2, (south + north) / 2),
+      level,
+    )!;
+    const tileUrl = template
+      .replace("{z}", String(level))
+      .replace("{x}", String(tile.x))
+      .replace("{y}", String(tile.y));
+
+    // Pre-populate localCache as if warmed while flat globe was active.
+    const cachedBuf = new Float32Array(size * size).fill(215);
+    localCache.set(tileUrl, cachedBuf);
+
+    const fetchSpy = vi.spyOn(Resource, "fetchArrayBuffer");
+    const offlineProvider = new DemTerrainProvider({
+      layer: dem,
+      urlTemplate: template,
+      localTileCache: localCache,
+      size,
+    });
+    // Put a sentinel inside cachedBuf copy? Keep cachedBuf clean; verify fetchSpy is NOT called.
+    const fromCache = (await offlineProvider.requestTileGeometry(
+      tile.x,
+      tile.y,
+      level,
+    )) as HeightmapTerrainData;
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const radRect = offlineProvider.tilingScheme.tileXYToRectangle(tile.x, tile.y, level);
+    expect(
+      fromCache.interpolateHeight(
+        radRect,
+        (radRect.west + radRect.east) / 2,
+        (radRect.south + radRect.north) / 2,
+      ),
+    ).toBeCloseTo(215, 2);
+
+    // Parallel global sampleRect: start sampleRect BEFORE local fetch finishes when globalReachable === "unknown".
+    let resolveLocal!: (buf: ArrayBuffer) => void;
+    fetchSpy.mockReturnValueOnce(
+      new Promise<ArrayBuffer>((resolve) => {
+        resolveLocal = resolve;
+      }),
+    );
+    const otherTile = provider.tilingScheme.positionToTileXY(
+      Cartographic.fromDegrees(west + 0.001, south + 0.001),
+      level,
+    )!;
+    const pendingHybrid = provider.requestTileGeometry(otherTile.x, otherTile.y, level);
+    // sampleRect must have been invoked immediately in parallel, before resolveLocal!
+    expect(sampleRectSpy).toHaveBeenCalledTimes(1);
+
+    const freshBuf = new Float32Array(size * size).fill(230);
+    resolveLocal(freshBuf.buffer);
+    await pendingHybrid;
+  });
+
+  it("computes preload levels, collects local DEM URLs, and preloads into cache respecting abort", async () => {
+    const dem = getDemLayer();
+    const [west, south, east, north] = dem.bounds_wgs84!;
+    const viewRect = {
+      west: west - 0.05,
+      south: south - 0.05,
+      east: east + 0.05,
+      north: north + 0.05,
+    };
+
+    const est = estimateGeoLevelForRect(viewRect);
+    expect(est).toBeGreaterThanOrEqual(4);
+    expect(est).toBeLessThanOrEqual(12);
+    expect(computePreloadLevels(4)).toEqual([4]);
+    expect(computePreloadLevels(10)).toEqual([8, 10]);
+
+    const template = "/tiles/mock-dem/terrain/{z}/{x}/{y}.f32?size=65";
+    const urls = collectLocalDemPreloadUrls(dem, viewRect, 12, template, 4, 65);
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.length).toBeLessThanOrEqual(4);
+    expect(urls[0]).toMatch(/^\/tiles\/mock-dem\/terrain\/\d+\/\d+\/\d+\.f32\?size=65$/);
+
+    const size = 17;
+    const payload = new Float32Array(size * size).fill(180);
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      arrayBuffer: async () => payload.buffer.slice(0),
+    } as Response);
+
+    const cache = new Map<string, Float32Array>();
+    cache.set(urls[0], new Float32Array(size * size).fill(99));
+
+    await preloadLocalDemTiles(urls, cache, size);
+    // urls[0] was already cached -> skipped; only remaining URLs fetched
+    expect(fetchMock).toHaveBeenCalledTimes(urls.length - 1);
+    expect(cache.get(urls[0])?.[0]).toBe(99);
+    if (urls.length > 1) {
+      expect(cache.get(urls[1])?.[0]).toBe(180);
+    }
+
+    // Pre-aborted signal skips all network requests
+    fetchMock.mockClear();
+    const ac = new AbortController();
+    ac.abort();
+    await preloadLocalDemTiles(["/tiles/abort/1/0/0.f32"], cache, size, ac.signal);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
