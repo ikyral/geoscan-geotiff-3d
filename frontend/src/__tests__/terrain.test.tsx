@@ -410,7 +410,7 @@ describe("useLayerWorkspace terrain state", () => {
     expect(result.current.globalTerrain).toBe(false);
   });
 
-  it("switches between flat globe, global terrain, local DEM auto-visibility, and rejects empty DEMs", async () => {
+  it("relief off, __global__ falls back to off, a DEM flies to its bounds tilted, empty DEMs rejected", async () => {
     const dem = getDemLayer();
     const emptyDem: LayerDetail = {
       ...dem,
@@ -440,25 +440,20 @@ describe("useLayerWorkspace terrain state", () => {
     expect(result.current.globalTerrain).toBe(false);
     expect(result.current.terrainLayerId).toBeNull();
 
-    // Enable global terrain
+    // A stored "__global__" (the removed world-only mode) falls back to relief off
     act(() => result.current.setTerrainLayer(GLOBAL_TERRAIN_ID));
-    expect(result.current.globalTerrain).toBe(true);
+    expect(result.current.globalTerrain).toBe(false);
     expect(result.current.terrainLayerId).toBeNull();
 
-    // Disable terrain completely -> flat globe
+    // Off stays off
     act(() => result.current.setTerrainLayer(null));
     expect(result.current.globalTerrain).toBe(false);
     expect(result.current.terrainLayerId).toBeNull();
 
-    // Re-enable global terrain only
-    act(() => result.current.setTerrainLayer(GLOBAL_TERRAIN_ID));
-    expect(result.current.globalTerrain).toBe(true);
-    expect(result.current.terrainLayerId).toBeNull();
-
-    // Empty 0%-valid DEM rolls back to global terrain and shows a Russian toast
+    // An empty 0%-valid DEM leaves relief off and shows a Russian toast
     act(() => result.current.setTerrainLayer("empty-dem"));
     await waitFor(() => expect(result.current.terrainLayerId).toBeNull());
-    expect(result.current.globalTerrain).toBe(true);
+    expect(result.current.globalTerrain).toBe(false);
     expect(result.current.toasts.some((t) => t.text.includes("нет валидных высот"))).toBe(true);
 
     // Valid local DEM activates hybrid mode, enables layer visibility, and flies obliquely

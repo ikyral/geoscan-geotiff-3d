@@ -232,20 +232,20 @@ export function useLayerWorkspace(mockMode: boolean) {
           });
         }
       }
-      // A selected layer that left the catalog (pruned by a rescan, deleted in another tab)
-      // would leave the inspector on "Загружаю сведения…" forever.
-      setSelectedId((prev) => (prev && !list.some((l) => l.id === prev) ? null : prev));
       const byId = new Map(list.map((l) => [l.id, l]));
       setListLoaded(true);
       const nextSummaries = Object.fromEntries(byId);
       summariesRef.current = nextSummaries;
       setSummaries(nextSummaries);
+      // A selected layer that left the catalog (pruned by a rescan, deleted in another tab)
+      // would leave the inspector on "Загружаю сведения…" forever.
       setSelectedId((prev) => (prev && byId.has(prev) ? prev : null));
       if (terrainLayerIdRef.current) {
         const terrainSummary = byId.get(terrainLayerIdRef.current);
         if (!terrainSummary || !isTerrainCapable(terrainSummary)) {
           terrainLayerIdRef.current = null;
           setTerrainLayerId(null);
+          setGlobalTerrain(false);
         }
       }
       setOrder((prev) => mergeOrder(prev, list));
@@ -551,7 +551,10 @@ export function useLayerWorkspace(mockMode: boolean) {
       autoShowRef.current.delete(id);
       seededRef.current.delete(id);
       setSelectedId((prev) => (prev === id ? null : prev));
-      if (terrainLayerIdRef.current === id) terrainLayerIdRef.current = null;
+      if (terrainLayerIdRef.current === id) {
+        terrainLayerIdRef.current = null;
+        setGlobalTerrain(false);
+      }
       setTerrainLayerId((prev) => (prev === id ? null : prev));
       summariesRef.current = omit(summariesRef.current, id);
       setSummaries((prev) => omit(prev, id));
@@ -635,26 +638,26 @@ export function useLayerWorkspace(mockMode: boolean) {
         setTerrainLayerId(null);
         return;
       }
+      // The world-only relief mode is gone: an old "__global__" value means relief off.
       if (id === GLOBAL_TERRAIN_ID) {
-        setGlobalTerrain(true);
+        setGlobalTerrain(false);
         terrainLayerIdRef.current = null;
         setTerrainLayerId(null);
         return;
       }
       const existing = summariesRef.current[id];
       if (existing && !isTerrainCapable(existing)) {
+        setGlobalTerrain(false);
         terrainLayerIdRef.current = null;
         setTerrainLayerId(null);
         return;
       }
       const cachedDetail = detailsRef.current[id];
       if (cachedDetail && !hasValidElevationData(cachedDetail)) {
-        setGlobalTerrain(true);
+        setGlobalTerrain(false);
         terrainLayerIdRef.current = null;
         setTerrainLayerId(null);
-        pushToast(
-          `В слое «${cachedDetail.name}» нет валидных высот — используется глобальный 3D-рельеф`,
-        );
+        pushToast(`В слое «${cachedDetail.name}» нет валидных высот, 3D-рельеф не включён`);
         return;
       }
       setGlobalTerrain(true);
@@ -664,16 +667,16 @@ export function useLayerWorkspace(mockMode: boolean) {
       void ensureDetail(id).then((detail) => {
         if (terrainLayerIdRef.current !== id) return;
         if (!detail || !isTerrainCapable(detail)) {
+          setGlobalTerrain(false);
           terrainLayerIdRef.current = null;
           setTerrainLayerId(null);
           return;
         }
         if (!hasValidElevationData(detail)) {
+          setGlobalTerrain(false);
           terrainLayerIdRef.current = null;
           setTerrainLayerId(null);
-          pushToast(
-            `В слое «${detail.name}» нет валидных высот — используется глобальный 3D-рельеф`,
-          );
+          pushToast(`В слое «${detail.name}» нет валидных высот, 3D-рельеф не включён`);
           return;
         }
         patchView(id, { visible: true });

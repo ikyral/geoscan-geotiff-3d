@@ -25,7 +25,6 @@ import { useLayerWorkspace } from "./hooks/useLayerWorkspace";
 import type { HealthResponse, RenderParams } from "./types/api";
 import { colormapLookup } from "./utils/colormap";
 import { hasNoValidPixels } from "./utils/datum";
-import { GLOBAL_TERRAIN_ID } from "./utils/terrainHelpers";
 import { PENDING_STATUSES, formatPercent } from "./utils/format";
 import { applyTheme, initialTheme, type Theme } from "./utils/theme";
 
@@ -136,16 +135,8 @@ export function App() {
   const selected = ws.selectedDetail;
   const selectedId = selected?.id ?? null;
   const selectedParams = selected ? ws.renderParams[selected.id] : undefined;
-  const {
-    flyTo,
-    deleteLayer,
-    rescan,
-    retry,
-    handleUploaded,
-    setTerrainLayer,
-    updateRenderParams,
-    globalTerrain,
-  } = ws;
+  const { flyTo, deleteLayer, rescan, retry, handleUploaded, setTerrainLayer, updateRenderParams } =
+    ws;
 
   const handleFlyTo = useCallback(
     (id: string) => {
@@ -180,9 +171,9 @@ export function App() {
   const handleToggleTerrain = useCallback(
     (active: boolean) => {
       if (!selectedId) return;
-      setTerrainLayer(active ? selectedId : globalTerrain ? GLOBAL_TERRAIN_ID : null);
+      setTerrainLayer(active ? selectedId : null);
     },
-    [selectedId, globalTerrain, setTerrainLayer],
+    [selectedId, setTerrainLayer],
   );
   const uploadNode = useMemo(
     () => <UploadDropzone key={String(mockMode)} onUploaded={handleUploaded} />,
@@ -347,7 +338,10 @@ export function App() {
           type="button"
           className={`${ui.iconBtn} ${styles.inspectorClose}`}
           aria-label="Закрыть панель свойств"
-          onClick={() => setInspectorOpen(false)}
+          onClick={() => {
+            setInspectorOpen(false);
+            inspectorToggleRef.current?.focus();
+          }}
         >
           ×
         </button>

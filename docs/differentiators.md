@@ -41,7 +41,7 @@ D и E не берём: D хорош, но про критерии жюри го
 
 - *Cesium World Terrain.* Требует Ion-токен, а это запрещено правилами проекта.
 - *Квантованная сетка (quantized-mesh) на бэкенде.* Красиво, но долго.
-- *Heightmap 65×65 float32 из нашего тайлера + `CustomHeightmapTerrainProvider` в WebMercator.* Был первым вариантом, при слиянии с `main` заменён реализацией коллеги: `DemTerrainProvider` в `GeographicTilingScheme` с глобальным рельефом, предзагрузкой и быстрым чтением тайлов.
+- *Heightmap 65×65 float32 из нашего тайлера + `CustomHeightmapTerrainProvider` в WebMercator.* Был первым вариантом, при слиянии с `main` заменён реализацией коллеги: `DemTerrainProvider` в `GeographicTilingScheme`: DEM поверх мирового рельефа, предзагрузка и быстрое чтение тайлов.
 
 ## Не цели
 

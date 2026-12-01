@@ -30,7 +30,7 @@ const BAD_RESPONSE = "Сервер вернул некорректный отв�
 export const REQUEST_TIMEOUT_MS = 30_000;
 
 /** The caller cancelled the request itself: nothing to report to the user. */
-export function isAbortError(err: unknown): boolean {
+function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
 
@@ -255,7 +255,10 @@ export class ApiClient {
       xhr.upload.onprogress = (event) => {
         if (event.lengthComputable && event.total > 0) onProgress?.(event.loaded / event.total);
       };
+      const onAbort = () => xhr.abort();
+      const cleanup = () => signal?.removeEventListener("abort", onAbort);
       xhr.onload = () => {
+        cleanup();
         const body: unknown = xhr.response;
         if (xhr.status >= 200 && xhr.status < 300) {
           // An HTML fallback page parses to null, a foreign JSON has no list: both are unusable.
@@ -271,7 +274,8 @@ export class ApiClient {
       };
       // The backend rejects an oversized file by its Content-Length and closes the socket while
       // the browser is still sending: that arrives here as a network error, not as a 413.
-      xhr.onerror = () =>
+      xhr.onerror = () => {
+        cleanup();
         reject(
           new ApiError(
             0,
@@ -279,12 +283,16 @@ export class ApiClient {
               "размера или сервер недоступен.",
           ),
         );
-      xhr.onabort = () => reject(new ApiError(0, UPLOAD_CANCELLED));
+      };
+      xhr.onabort = () => {
+        cleanup();
+        reject(new ApiError(0, UPLOAD_CANCELLED));
+      };
       if (signal?.aborted) {
         reject(new ApiError(0, UPLOAD_CANCELLED));
         return;
       }
-      signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+      signal?.addEventListener("abort", onAbort, { once: true });
       xhr.send(form);
     });
   }

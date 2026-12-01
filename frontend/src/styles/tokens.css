@@ -36,7 +36,6 @@
   --warn: #80520f;
   --warn-soft: #fbf0da;
   --ok: #3a6643;
-  --ok-soft: #e6f0e4;
 
   /* The globe area is black in both themes. */
   --space: #000000;
@@ -103,7 +102,6 @@
   --warn: #e0b66e;
   --warn-soft: #35291a;
   --ok: #a3c9a6;
-  --ok-soft: #1f2c21;
 
   --swatch-ring: rgba(255, 255, 255, 0.3);
   --channel-r: #e0766d;

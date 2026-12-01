@@ -72,7 +72,10 @@ def _shift_meters(
     if center is None:
         return None
     try:
-        plain = Transformer.from_crs(base, "EPSG:4326", always_xy=True)
+        # "No shift" = the file's own latitude and longitude read as WGS 84. A plain
+        # transformation to EPSG:4326 would apply PROJ's own shift for a datum it knows
+        # (e.g. "Pulkovo 1942") and the difference would read 0 m.
+        plain = Transformer.from_crs(base, base.geodetic_crs or base, always_xy=True)
         shifted = Transformer.from_crs(CRS.from_wkt(effective_wkt), "EPSG:4326", always_xy=True)
         lon0, lat0 = plain.transform(*center)
         lon1, lat1 = shifted.transform(*center)

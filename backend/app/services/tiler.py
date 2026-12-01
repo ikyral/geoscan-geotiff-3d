@@ -1482,8 +1482,6 @@ class TileService:
             tile_format=tile_format,
         )
 
-    _prepare_tile_request = prepare_tile_request
-
     def get_cached_tile_prepared(self, prep: _PreparedTileRequest) -> bytes | None:
         """Fast O(1) tile cache lookup from a pre-validated request."""
         if prep.culled_transparent:
@@ -2564,6 +2562,7 @@ class TileService:
             resampling,
             nodata,
             fill,
+            explicit_fill,
             _georef_key(detail),
         )
         return _PreparedTerrainRequest(
@@ -2587,8 +2586,6 @@ class TileService:
             oob_flat=oob_flat,
             cache_key=cache_key,
         )
-
-    _prepare_terrain_request = prepare_terrain_request
 
     def get_cached_terrain_tile_prepared(
         self, prep: _PreparedTerrainRequest
