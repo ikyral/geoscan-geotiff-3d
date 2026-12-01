@@ -404,6 +404,22 @@ export function useLayerWorkspace(mockMode: boolean) {
         if (apiClient.isMockMode !== mode) return;
         // A vanished layer (404) or a finished conversion needs a fresh list and health.
         let needsRefresh = false;
+        const countFailure = (layer: LayerSummary, reason: unknown) => {
+          const failures = (pollFailuresRef.current.get(layer.id) ?? 0) + 1;
+          pollFailuresRef.current.set(layer.id, failures);
+          if (failures >= MAX_POLL_FAILURES) {
+            pollStoppedRef.current.add(layer.id);
+            const what = `Не удалось получить статус слоя «${layer.name}»`;
+            // The server answers other requests, so "temporarily unavailable" would be wrong.
+            setError(
+              reason instanceof ApiError && reason.status >= 500
+                ? `${what} (ошибка ${reason.status})`
+                : describeError(reason, what),
+            );
+          }
+        };
+        // 5xx on one layer: an outage if the list refresh fails too, a broken layer otherwise.
+        const serverErrors: [LayerSummary, unknown][] = [];
         for (const [i, result] of results.entries()) {
           const layer = pending[i];
           if (result.status !== "fulfilled") {
@@ -412,15 +428,13 @@ export function useLayerWorkspace(mockMode: boolean) {
             const reason: unknown = result.reason;
             if (isOfflineError(reason) || (reason instanceof ApiError && reason.status === 404)) {
               needsRefresh = true;
+              if (reason instanceof ApiError && reason.status >= 500) {
+                serverErrors.push([layer, reason]);
+              }
               continue;
             }
-            // Any other failure (500, a proxy page) would repeat every poll without a word.
-            const failures = (pollFailuresRef.current.get(layer.id) ?? 0) + 1;
-            pollFailuresRef.current.set(layer.id, failures);
-            if (failures >= MAX_POLL_FAILURES) {
-              pollStoppedRef.current.add(layer.id);
-              setError(describeError(reason, `Не удалось получить статус слоя «${layer.name}»`));
-            }
+            // Any other failure (a 4xx, a proxy page) would repeat every poll without a word.
+            countFailure(layer, reason);
             continue;
           }
           pollFailuresRef.current.delete(layer.id);
@@ -431,7 +445,10 @@ export function useLayerWorkspace(mockMode: boolean) {
             revealUploaded(detail);
           }
         }
-        if (needsRefresh) await refreshList();
+        if (needsRefresh) {
+          const list = await refreshList();
+          if (list) for (const [layer, reason] of serverErrors) countFailure(layer, reason);
+        }
       } finally {
         inFlight = false;
       }

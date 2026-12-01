@@ -142,6 +142,26 @@ describe("useLayerWorkspace races and polling", () => {
     await waitFor(() => expect(result.current.offline).toBe(true));
   });
 
+  it("stops polling a layer whose status keeps failing with 500 while the list still works", async () => {
+    const pending = detailOf({ id: "broken-row", name: "битая запись.tif", status: "converting" });
+    vi.spyOn(apiClient, "listLayers").mockResolvedValue([summaryOf(pending)]);
+    const detail = vi
+      .spyOn(apiClient, "getLayerDetail")
+      .mockRejectedValue(new ApiError(500, "HTTP 500"));
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.layers).toHaveLength(1));
+    for (let i = 0; i < MAX_POLL_FAILURES; i += 1) {
+      await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS));
+    }
+    await waitFor(() => expect(result.current.error).toMatch(/битая запись\.tif.*ошибка 500/));
+    expect(result.current.offline).toBe(false);
+
+    const calls = detail.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 4));
+    expect(detail.mock.calls.length).toBe(calls);
+  });
+
   it("a list answer sent before a delete does not bring the layer back", async () => {
     const layer = detailOf({ id: "del-race", status: "ready" });
     let answerStale: ((list: LayerSummary[]) => void) | undefined;
