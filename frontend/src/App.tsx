@@ -151,7 +151,12 @@ export function App() {
     <div className={styles.shell}>
       <aside className={styles.sidebar} aria-label="Каталог слоёв">
         <header className={styles.brand}>
-          <span className={styles.wordmark}>GeoScan 3D</span>
+          <span className={styles.logo}>
+            <span className={styles.logoPlate}>
+              <img src="/brand/geoscan-logo-light.png" alt="Geoscan" width={28} height={28} />
+            </span>
+            <span className={styles.wordmark}>GeoScan 3D</span>
+          </span>
           <button
             type="button"
             className={`${ui.btn} ${styles.themeToggle}`}
@@ -235,6 +240,7 @@ export function App() {
               colormaps={colormapStops}
               outlines={outlines}
               terrain={globeTerrain}
+              theme={theme}
             />
           </Suspense>
         </GlobeErrorBoundary>
