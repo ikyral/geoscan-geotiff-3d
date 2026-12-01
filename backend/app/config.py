@@ -16,7 +16,8 @@ class Settings(BaseSettings):
     app_name: str = "GeoScan 3D GeoTIFF API"
     app_version: str = "0.1.0"
 
-    input_dir: Path = Field(default=Path("/data/input"))
+    # Repo-root tiff/ for local runs; Docker passes INPUT_DIR=/data/input explicitly.
+    input_dir: Path = Field(default=Path(__file__).resolve().parents[2] / "tiff")
     storage_dir: Path = Field(default=Path("/data/storage"))
 
     max_upload_size_mb: int = Field(default=10240, ge=1)

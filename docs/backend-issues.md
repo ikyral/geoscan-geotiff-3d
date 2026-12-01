@@ -6,7 +6,7 @@
 
 - Файл: `backend/app/api/layers.py:239-240`, контракт `contracts/openapi.json:162`.
 - Что не так. В коде `lon` и `lat` ограничены через `Query(ge=-180, le=180)` и `Query(ge=-90, le=90)`. FastAPI на значение вне диапазона или пропущенный параметр отвечает 422. Контракт для этого эндпоинта описывает только 400 («Invalid expression or query parameters») и 404, и диапазонов у `lon`/`lat` в нём нет.
-- Как воспроизвести (бэкенд на `data/tiff`, вместо `ID` подставьте любой готовый слой):
+- Как воспроизвести (бэкенд на `tiff`, вместо `ID` подставьте любой готовый слой):
   ```bash
   curl -s -o /dev/null -w '%{http_code}\n' "http://localhost:8000/api/layers/ID/point?lon=200&lat=0"
   curl -s -o /dev/null -w '%{http_code}\n' "http://localhost:8000/api/layers/ID/point?lat=0"

@@ -33,11 +33,13 @@
 
 Решение построено на гибридной архитектуре **Zero-Copy / Cloud Optimized GeoTIFF (COG) + динамический XYZ/Terrain-тайлер (`FastAPI` + `rasterio`/`rio-tiler`/`rio-cogeo`) + `CesiumJS`** без необходимости платного токена Cesium Ion. Поддерживаются как 2D-растровые слои (`WebMercatorQuad` PNG), так и настоящий 3D-рельеф по ЦМР (`GeographicTilingScheme` Float32 heightmaps с наклоном камеры).
 
+В правом нижнем углу карты есть компас: поворот на 30°, разворот на север и переключение вида сверху (2D) и под углом (3D).
+
 Подробное обоснование технологий, таксономия классификации GeoTIFF и схемы потоков данных описаны в [docs/architecture.md](docs/architecture.md), а замороженный API-контракт — в [contracts/openapi.json](contracts/openapi.json).
 
 ### Запуск одной командой (Docker Compose)
 
-1. Положите GeoTIFF-файлы в `data/tiff/` (папка монтируется в контейнер только для чтения `:ro`; другую папку задаёт переменная `GEOTIFF_DIR`).
+1. Положите GeoTIFF-файлы в папку `tiff/` в корне репозитория, можно с подпапками (она монтируется в контейнер только для чтения `:ro`; другую папку задаёт переменная `GEOTIFF_DIR` в `.env`).
 2. Запустите сборку и контейнеры:
    ```bash
    docker compose up --build
@@ -53,8 +55,9 @@
 ```bash
 cd backend
 uv sync
-INPUT_DIR=../data/tiff STORAGE_DIR=../data/storage uv run uvicorn app.main:app --reload --port 8000
+STORAGE_DIR=../data/storage uv run uvicorn app.main:app --reload --port 8000
 ```
+По умолчанию бэкенд читает `tiff/` в корне репозитория; другую папку задаёт `INPUT_DIR`.
 Проверки качества и тесты:
 ```bash
 uv run ruff check .
@@ -91,4 +94,4 @@ npm run build
 - `frontend/` — React + TypeScript + Vite + CesiumJS клиент
 - `docs/architecture.md` — документация архитектуры и таксономии
 - `AGENTS.md` — правила параллельной работы команды и команды валидации
-- `data/tiff/` — набор GeoTIFF жюри, сканируется при старте (игнорируется Git)
+- `tiff/` — набор GeoTIFF жюри, сканируется при старте (сами `.tif` игнорируются Git)

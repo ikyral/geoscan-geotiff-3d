@@ -103,6 +103,10 @@ const cesium = vi.hoisted(() => {
     camera = {
       flyTo: vi.fn(),
       moveEnd: new FakeEvent(),
+      changed: new FakeEvent(),
+      heading: 0,
+      pitch: -Math.PI / 2,
+      percentageChanged: 0.5,
       computeViewRectangle: () => undefined,
     };
     constructor() {
@@ -399,7 +403,9 @@ describe("GlobeViewer terrain without vertical exaggeration", () => {
       (viewer().scene as unknown as { verticalExaggeration?: number }).verticalExaggeration,
     ).toBeUndefined();
     expect(screen.queryByRole("slider", { name: /Масштаб высот 3D/ })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "3D-ракурс" })).toBeInTheDocument();
+    // The tilt switch moved into the compass; the terrain bar has no own button any more.
+    expect(screen.queryByRole("button", { name: /Вид сверху|3D-ракурс/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Компас" })).toBeInTheDocument();
   });
 });
 
