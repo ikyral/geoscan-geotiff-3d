@@ -1150,7 +1150,7 @@ export const GlobeViewer = memo(function GlobeViewer({
 
   return (
     <div className={styles.root}>
-      <div ref={containerRef} className={styles.canvas} role="application" aria-label="3D-глобус" />
+      <div ref={containerRef} className={styles.canvas} />
 
       <div className={styles.topBar}>
         <label className={styles.basemap}>
