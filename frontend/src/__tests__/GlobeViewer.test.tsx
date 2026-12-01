@@ -449,6 +449,20 @@ describe("GlobeViewer items of the first audit without a test", () => {
     expect(screen.queryByText("Загружаю тайлы…")).not.toBeInTheDocument();
   });
 
+  it("picks the default basemap by theme and keeps a manual pick across theme changes", () => {
+    const props = { layers: [], flyTarget: null, mockMode: false, colormaps: {} };
+    const { rerender } = render(<GlobeViewer {...props} theme="light" />);
+    const select = screen.getByRole("combobox", { name: /Подложка/ });
+    expect(select).toHaveValue("osm");
+
+    rerender(<GlobeViewer {...props} theme="dark" />);
+    expect(select).toHaveValue("osm-dim");
+
+    fireEvent.change(select, { target: { value: "topo" } });
+    rerender(<GlobeViewer {...props} theme="light" />);
+    expect(select).toHaveValue("topo");
+  });
+
   it("L10: flies instantly when the viewer prefers reduced motion", () => {
     vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: true } as MediaQueryList));
     try {

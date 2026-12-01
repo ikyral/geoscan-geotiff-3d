@@ -33,6 +33,7 @@ import { formatCoordinates, formatNumber, pluralTiles } from "../utils/format";
 import { boundsContain } from "../utils/geo";
 import { HEIGHTMAP_SIZE, makeHeightCallback, mockHeights, terrainBase } from "../utils/terrain";
 import { renderMockTile } from "../utils/mockTiles";
+import type { Theme } from "../utils/theme";
 import { buildTileUrlTemplate, terrainTileUrl } from "../utils/tileUrl";
 import styles from "./GlobeViewer.module.css";
 import ui from "./ui.module.css";
@@ -77,6 +78,8 @@ interface GlobeViewerProps {
   colormaps: Record<string, string[]>;
   outlines?: GlobeOutline[];
   terrain?: GlobeTerrain | null;
+  /** Picks the default basemap: OSM for light, dimmed OSM for dark. */
+  theme?: Theme;
 }
 
 type BasemapId = "osm" | "topo" | "osm-dim";
@@ -97,8 +100,9 @@ const createOsm = () =>
   });
 
 /**
- * Only basemaps that need no API key (Carto now answers "API KEY REQUIRED" tiles). The dark
- * variant is OSM dimmed by Cesium itself, so the dark theme does not depend on another server.
+ * Only basemaps that need no API key: checked on 2026-12-01, Carto (light_all, dark_all) answers
+ * HTTP 200 with an "API KEY REQUIRED" placeholder tile. The dark variant is OSM dimmed by Cesium
+ * itself, so the dark theme does not depend on another server.
  */
 const BASEMAPS: Array<{
   id: BasemapId;
@@ -187,6 +191,7 @@ export function GlobeViewer({
   colormaps,
   outlines = [],
   terrain = null,
+  theme = "light",
 }: GlobeViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<Viewer | null>(null);
@@ -199,7 +204,9 @@ export function GlobeViewer({
   /** Old imagery kept under its replacement so a style change does not blank the layer. */
   const retiringRef = useRef<Array<{ imagery: ImageryLayer; replacement: ImageryLayer }>>([]);
   const retireTimerRef = useRef<number | null>(null);
-  const [basemap, setBasemap] = useState<BasemapId>("osm");
+  // Only an explicit pick of the viewer is kept: a theme change moves just the default.
+  const [manualBasemap, setManualBasemap] = useState<BasemapId | null>(null);
+  const basemap: BasemapId = manualBasemap ?? (theme === "dark" ? "osm-dim" : "osm");
   const [hud, setHud] = useState<HudState | null>(null);
   // A boolean, not the queue length: React then skips the per-frame updates while tiles load.
   const [tilesLoading, setTilesLoading] = useState(false);
@@ -709,7 +716,7 @@ export function GlobeViewer({
         <select
           className={ui.select}
           value={basemap}
-          onChange={(e) => setBasemap(e.target.value as BasemapId)}
+          onChange={(e) => setManualBasemap(e.target.value as BasemapId)}
         >
           {BASEMAPS.map((item) => (
             <option key={item.id} value={item.id}>

@@ -45,6 +45,8 @@
   /* The globe area is black in both themes. */
   --space: #000000;
   --on-space: #b3b3b3;
+  /* Cesium credits are white text: this keeps them readable over a light basemap. */
+  --credit-bg: rgba(0, 0, 0, 0.65);
 
   /* Chart and legend marks. */
   --swatch-ring: rgba(0, 0, 0, 0.18);
