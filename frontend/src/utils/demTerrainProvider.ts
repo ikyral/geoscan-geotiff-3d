@@ -479,11 +479,24 @@ export class DemTerrainProvider implements TerrainProvider {
           (request
             ? globalSource.sampleRect(rect, level, this.size, request)
             : globalSource.sampleRect(rect, level, this.size)));
-        this.globalReachable = globalRes.hasData ? "online" : "offline";
+        // Only the first answer decides: once tiles went out with absolute heights, a single
+        // Terrarium timeout must not shift every later tile by the DEM minimum (steps at seams).
+        if (globalRes.hasData) this.globalReachable = "online";
+        else if (this.globalReachable === "unknown") this.globalReachable = "offline";
         if (globalRes.hasData) {
           buffer = allValid
             ? localHeights
             : blendLocalDemOntoBase(globalRes.heights, localHeights, this.size);
+        } else if (this.globalReachable === "online") {
+          // Absolute heights; holes settle to the DEM minimum instead of the missing base.
+          const minBase = activeLayer ? computeDemElevationStats(activeLayer).min : 0;
+          buffer = allValid
+            ? localHeights
+            : blendLocalDemOntoBase(
+                new Float32Array(this.size * this.size).fill(minBase),
+                localHeights,
+                this.size,
+              );
         } else {
           buffer = applyOfflineShiftAndBlend(localHeights, activeLayer, this.size, allValid);
         }
