@@ -297,10 +297,7 @@ export function App() {
                   : (selected.status_message ?? "Слой недоступен")}
               </p>
             )}
-            <CrsPanel
-              detail={selected}
-              onApply={(towgs84) => ws.updateDatum(selected.id, towgs84)}
-            />
+            <CrsPanel detail={selected} />
             <MetadataPanel key={`meta-${selected.id}`} detail={selected} params={selectedParams} />
           </>
         ) : ws.selectedId ? (

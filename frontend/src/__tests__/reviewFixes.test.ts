@@ -169,27 +169,6 @@ describe("useLayerWorkspace races and polling", () => {
     });
     expect(result.current.layers).toHaveLength(0);
   });
-
-  it("a detail answer sent before a datum change does not restore the old footprint", async () => {
-    const before = detailOf({ id: "msk", status: "ready", bounds_wgs84: [147, 61, 147.01, 61.01] });
-    const after: LayerDetail = { ...before, bounds_wgs84: [147.002, 61.001, 147.012, 61.011] };
-    vi.spyOn(apiClient, "listLayers").mockResolvedValue([summaryOf(before)]);
-    // The first detail request (initial selection) is slow and answers after the PUT.
-    let answerStale: ((d: LayerDetail) => void) | undefined;
-    vi.spyOn(apiClient, "getLayerDetail").mockImplementation(
-      () => new Promise((resolve) => (answerStale = resolve)),
-    );
-    vi.spyOn(apiClient, "updateLayerDatum").mockResolvedValue(structuredClone(after));
-
-    const { result } = renderHook(() => useLayerWorkspace(false));
-    await waitFor(() => expect(answerStale).toBeDefined());
-
-    await act(() => result.current.updateDatum("msk", [0, 0, 0, 0, 0, 0, 0]));
-    expect(result.current.details.msk.bounds_wgs84).toEqual(after.bounds_wgs84);
-
-    await act(async () => answerStale?.(structuredClone(before)));
-    expect(result.current.details.msk.bounds_wgs84).toEqual(after.bounds_wgs84);
-  });
 });
 
 describe("terrain edge cases", () => {

@@ -17,6 +17,7 @@ ContinuousSubKind = Literal["elevation", "thermal", "index", "generic"]
 LayerStatus = Literal["queued", "scanning", "converting", "ready", "error"]
 LayerSource = Literal["preloaded", "uploaded"]
 ResamplingMethod = Literal["nearest", "bilinear", "cubic"]
+# "user" is no longer produced; it stays so layers stored by the manual datum editor still load.
 DatumShiftSource = Literal["file", "default", "user", "none"]
 
 
@@ -104,13 +105,6 @@ class DatumShift(BaseModel):
     label: str
     shift_meters: float | None = None
     warning: str | None = None
-
-
-class DatumShiftUpdate(BaseModel):
-    """Manual TOWGS84 parameters for a custom CRS; null restores the automatic choice."""
-
-    # Required but nullable, as in contracts/openapi.json: `{}` must not silently reset.
-    towgs84: list[float] | None = Field(..., min_length=7, max_length=7)
 
 
 class LayerSummary(BaseModel):

@@ -98,8 +98,6 @@ export function useLayerWorkspace(mockMode: boolean) {
   const deletingRef = useRef<Set<string>>(new Set());
   /** Bumped by deletes and uploads: a list request sent before them answers with stale data. */
   const listEpochRef = useRef(0);
-  /** Per-layer version bumped by a datum change: older detail answers must not overwrite it. */
-  const detailVersionRef = useRef<Map<string, number>>(new Map());
   const pollFailuresRef = useRef<Map<string, number>>(new Map());
   /** Pending layers whose status keeps failing: no more polling until "Повторить". */
   const pollStoppedRef = useRef<Set<string>>(new Set());
@@ -146,14 +144,11 @@ export function useLayerWorkspace(mockMode: boolean) {
       const running = detailRequestsRef.current.get(id);
       if (running) return running;
       const mode = apiClient.isMockMode;
-      const version = detailVersionRef.current.get(id) ?? 0;
       const request = (async () => {
         try {
           const detail = await apiClient.getLayerDetail(id);
           // The API mode was switched while the request was in flight: the answer is stale.
           if (apiClient.isMockMode !== mode) return null;
-          // The datum changed meanwhile: this answer still has the old footprint.
-          if ((detailVersionRef.current.get(id) ?? 0) !== version) return null;
           storeDetail(detail, mode);
           return detail;
         } catch (err) {
@@ -322,7 +317,6 @@ export function useLayerWorkspace(mockMode: boolean) {
     seededRef.current.clear();
     deletedRef.current.clear();
     deletingRef.current.clear();
-    detailVersionRef.current.clear();
     pollFailuresRef.current.clear();
     pollStoppedRef.current.clear();
     listEpochRef.current += 1;
@@ -568,32 +562,6 @@ export function useLayerWorkspace(mockMode: boolean) {
     setRenderParams((prev) => ({ ...prev, [id]: params }));
   }, []);
 
-  /**
-   * Apply manual TOWGS84 (or `null` to restore the automatic choice) and move the camera to the
-   * shifted footprint. Resolves to an error text for the form, or null on success.
-   */
-  const updateDatum = useCallback(
-    async (id: string, towgs84: number[] | null): Promise<string | null> => {
-      try {
-        const detail = await apiClient.updateLayerDatum(id, towgs84);
-        // A detail request sent before the change must not put the old footprint back.
-        detailVersionRef.current.set(id, (detailVersionRef.current.get(id) ?? 0) + 1);
-        detailRequestsRef.current.delete(id);
-        storeDetail(detail, mockMode);
-        requestFlyTo(detail);
-        pushToast(
-          towgs84
-            ? `«${detail.name}»: применены параметры сдвига датума`
-            : `«${detail.name}»: восстановлены параметры сдвига по умолчанию`,
-        );
-        return null;
-      } catch (err) {
-        return describeError(err, "Не удалось применить параметры сдвига датума");
-      }
-    },
-    [mockMode, storeDetail, requestFlyTo, pushToast],
-  );
-
   const orderedSummaries = useMemo(
     () => order.map((id) => summaries[id]).filter((l): l is LayerSummary => Boolean(l)),
     [order, summaries],
@@ -628,6 +596,5 @@ export function useLayerWorkspace(mockMode: boolean) {
     retry,
     handleUploaded,
     updateRenderParams,
-    updateDatum,
   };
 }

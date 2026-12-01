@@ -33,7 +33,7 @@ import { formatCoordinates, formatNumber, pluralTiles } from "../utils/format";
 import { boundsContain } from "../utils/geo";
 import { HEIGHTMAP_SIZE, makeHeightCallback, mockHeights, terrainBase } from "../utils/terrain";
 import { renderMockTile } from "../utils/mockTiles";
-import { buildTileUrlTemplate, terrainTileUrl, withDatumVersion } from "../utils/tileUrl";
+import { buildTileUrlTemplate, terrainTileUrl } from "../utils/tileUrl";
 import styles from "./GlobeViewer.module.css";
 import ui from "./ui.module.css";
 
@@ -431,8 +431,8 @@ export function GlobeViewer({
 
     for (const entry of renderable) {
       const { layer, visible, opacity, params } = entry;
-      const tileUrl = withDatumVersion(buildTileUrlTemplate(layer.id, params, apiBaseUrl), layer);
-      // New bounds (a datum shift moved the layer) need a new provider rectangle too.
+      const tileUrl = buildTileUrlTemplate(layer.id, params, apiBaseUrl);
+      // New bounds (the file was re-read after a rescan) need a new provider rectangle too.
       const boundsKey = (layer.bounds_wgs84 ?? []).join(",");
       const key = entry.mock
         ? `mock|${tileUrl}|${colormapsVersion}|${boundsKey}`

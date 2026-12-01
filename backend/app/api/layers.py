@@ -13,7 +13,6 @@ from rasterio.errors import RasterioIOError
 from app.config import Settings
 from app.db import LayerRepository
 from app.schemas import (
-    DatumShiftUpdate,
     LayerDetail,
     LayerSummary,
     PointQueryResponse,
@@ -209,71 +208,6 @@ async def delete_layer(layer_id: str, request: Request) -> Response:
 
     await asyncio.to_thread(_delete_artifacts)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-@router.put(
-    "/{layer_id}/datum",
-    response_model=LayerDetail,
-    operation_id="updateLayerDatum",
-    responses={
-        400: {"description": "Parameters out of range or layer has a standard CRS"},
-        404: {"description": "Layer not found"},
-    },
-)
-async def update_layer_datum(
-    layer_id: str, payload: DatumShiftUpdate, request: Request
-) -> LayerDetail:
-    """Set manual TOWGS84 parameters for a custom CRS (null restores the automatic choice)."""
-    settings: Settings = request.app.state.settings
-    repo: LayerRepository = request.app.state.repo
-    tiler: TileService = request.app.state.tiler
-
-    record = repo.get_record(layer_id)
-    if record is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layer not found.")
-    if not record.detail.processing_flags.is_custom_crs:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Datum shift can be edited only for a custom CRS without an EPSG code.",
-        )
-
-    try:
-        fresh = await asyncio.to_thread(
-            inspect_geotiff_header,
-            path=record.source_path,
-            layer_id=record.detail.id,
-            display_name=record.detail.name,
-            relative_path=record.detail.relative_path,
-            source=record.detail.source,
-            max_pixels=settings.max_raster_pixels,
-            towgs84_override=payload.towgs84,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except (FileNotFoundError, RasterioIOError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Raster file is temporarily unavailable.",
-        ) from exc
-
-    # Only georeferencing changes. The row is re-read under the write lock, so a COG that
-    # finished during the recompute above keeps its status, path and size.
-    def _store() -> LayerDetail | None:
-        updated = repo.update_georef(
-            layer_id=layer_id,
-            bounds_wgs84=fresh.bounds_wgs84,
-            crs_wkt=fresh.crs_wkt,
-            datum_shift=fresh.datum_shift,
-            min_zoom=fresh.min_zoom,
-            max_zoom=fresh.max_zoom,
-        )
-        tiler.invalidate_layer(layer_id)
-        return updated
-
-    stored = await asyncio.to_thread(_store)
-    if stored is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layer not found.")
-    return stored
 
 
 @router.get(

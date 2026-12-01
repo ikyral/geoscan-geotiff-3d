@@ -7,7 +7,6 @@ from pathlib import Path
 import morecantile
 import numpy as np
 import rasterio
-from httpx import AsyncClient
 from rasterio.enums import ColorInterp, Resampling
 from rasterio.transform import from_origin
 
@@ -15,14 +14,14 @@ from app.db import StoredLayerRecord
 from app.services.classifier import detect_nir_rededge
 from app.services.inspector import inspect_geotiff_header
 from app.services.tiler import TileService
-from tests.test_datum_shift import MSK_WKT, _inspect, _write_custom_dem
+from tests.test_datum_shift import MSK_NULL_SHIFT_WKT, MSK_WKT, _inspect, _write_custom_dem
 
 TMS = morecantile.tms.get("WebMercatorQuad")
 
 
-def _record(path: Path, towgs84: list[float] | None = None) -> StoredLayerRecord:
+def _record(path: Path) -> StoredLayerRecord:
     return StoredLayerRecord(
-        detail=_inspect(path, towgs84=towgs84),
+        detail=_inspect(path),
         source_path=path,
         cog_path=None,
         file_size_bytes=path.stat().st_size,
@@ -31,16 +30,16 @@ def _record(path: Path, towgs84: list[float] | None = None) -> StoredLayerRecord
 
 
 def test_stale_render_after_datum_change_is_not_served_under_new_datum(tmp_path: Path) -> None:
-    """A tile request that read the row before PUT /datum may finish after invalidation."""
-    path = _write_custom_dem(tmp_path / "msk.tif", MSK_WKT)
-    old = _record(path)  # Pulkovo defaults
-    new = _record(path, towgs84=[0.0] * 7)  # ~127 m away
+    """A tile request that read the row before a rescan may finish after invalidation."""
+    old = _record(_write_custom_dem(tmp_path / "msk.tif", MSK_WKT))  # Pulkovo defaults
+    # The file was replaced by one with a zero shift written in it: ~127 m away.
+    new = _record(_write_custom_dem(tmp_path / "msk_null.tif", MSK_NULL_SHIFT_WKT))
     assert old.detail.bounds_wgs84 is not None
     west, south, east, north = old.detail.bounds_wgs84
     tile = TMS.tile(0.5 * (west + east), 0.5 * (south + north), 19)
 
     tiler = TileService()
-    tiler.invalidate_layer(old.detail.id)  # PUT /datum bumped the generation ...
+    tiler.invalidate_layer(old.detail.id)  # the rescan bumped the generation ...
     stale = tiler.render_tile(record=old, z=tile.z, x=tile.x, y=tile.y)  # ... old row finishes
     stale_heights = tiler.render_heightmap(old, tile.z, tile.x, tile.y)
 
@@ -61,14 +60,6 @@ def test_equal_nir_and_rededge_bands_give_no_verdict() -> None:
     same = rng.uniform(15000, 25000, n)
     cube = np.stack([red, red, red, same, same])
     assert detect_nir_rededge(cube, 2, 3, 4) is None
-
-
-async def test_datum_update_requires_towgs84_key(api_client: AsyncClient, tmp_path: Path) -> None:
-    _write_custom_dem(tmp_path / "input" / "msk.tif", MSK_WKT)
-    await api_client.post("/api/layers/rescan")
-    layer_id = (await api_client.get("/api/layers")).json()[0]["id"]
-    resp = await api_client.put(f"/api/layers/{layer_id}/datum", json={})
-    assert resp.status_code == 422
 
 
 def _write_sparse_cir(path: Path) -> Path:

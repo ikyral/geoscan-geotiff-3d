@@ -543,8 +543,9 @@ _PreviewKey = tuple[str, str, int, tuple[float, ...] | None]
 def _georef_key(detail: LayerDetail) -> tuple[float, ...] | None:
     """Datum part of every render cache key.
 
-    A request that read the layer row before a datum PUT can finish after the generation bump;
-    keying on the shift keeps its old-datum output from being served under the new datum.
+    A request that read the layer row before a rescan re-inspected the file can finish after the
+    generation bump; keying on the shift keeps its old-datum output from being served under the
+    new datum.
     """
     shift = detail.datum_shift
     return tuple(shift.towgs84) if shift is not None and shift.towgs84 is not None else None
@@ -877,8 +878,9 @@ class TileService:
             return cached
 
         ds = self._get_dataset(layer_id, path, -1, generation, epoch)
-        # A datum shift chosen outside the file (Pulkovo defaults or manual TOWGS84) replaces
-        # the file CRS for every reprojection: tiles, previews and point queries.
+        # A datum shift chosen outside the file (Pulkovo defaults, or manual TOWGS84 kept in
+        # older rows) replaces the file CRS for every reprojection: tiles, previews and point
+        # queries.
         crs = CRS.from_wkt(crs_override_wkt) if crs_override_wkt else ds.crs
         crs_wkt = crs.to_wkt() if crs is not None else ""
         tr = ds.transform

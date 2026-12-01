@@ -161,32 +161,6 @@
         }
       }
     },
-    "/api/layers/{layer_id}/datum": {
-      "put": {
-        "operationId": "updateLayerDatum",
-        "summary": "Set manual TOWGS84 parameters for a custom CRS without an EPSG code",
-        "parameters": [
-          { "name": "layer_id", "in": "path", "required": true, "schema": { "type": "string" } }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": { "schema": { "$ref": "#/components/schemas/DatumShiftUpdate" } }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Layer with recomputed WGS84 bounds",
-            "content": {
-              "application/json": { "schema": { "$ref": "#/components/schemas/LayerDetail" } }
-            }
-          },
-          "400": { "description": "Parameters out of range or layer has a standard CRS" },
-          "404": { "description": "Layer not found" },
-          "422": { "description": "Malformed body (not 7 numbers)" }
-        }
-      }
-    },
     "/api/layers/{layer_id}/point": {
       "get": {
         "operationId": "queryLayerPoint",
@@ -403,7 +377,7 @@
       "DatumShiftSource": {
         "type": "string",
         "enum": ["file", "default", "user", "none"],
-        "description": "file: TOWGS84 stored in the GeoTIFF; default: Pulkovo 1942 parameters for a custom CRS on the Krassovsky ellipsoid; user: entered manually; none: unknown shift, nothing applied."
+        "description": "file: TOWGS84 stored in the GeoTIFF; default: Pulkovo 1942 parameters for a custom CRS on the Krassovsky ellipsoid; user: entered manually in an earlier version (kept for stored layers, no longer produced); none: unknown shift, nothing applied."
       },
       "DatumShift": {
         "type": "object",
@@ -424,19 +398,6 @@
             "description": "Ground offset at the raster center caused by the shift."
           },
           "warning": { "type": ["string", "null"] }
-        }
-      },
-      "DatumShiftUpdate": {
-        "type": "object",
-        "required": ["towgs84"],
-        "properties": {
-          "towgs84": {
-            "type": ["array", "null"],
-            "items": { "type": "number" },
-            "minItems": 7,
-            "maxItems": 7,
-            "description": "7 parameters, or null to restore the automatic choice. Ranges: |dx,dy,dz| <= 2000 m, |rx,ry,rz| <= 60 arc seconds, |scale| <= 100 ppm."
-          }
         }
       },
       "LayerSummary": {

@@ -412,12 +412,8 @@ def inspect_geotiff_header(
     relative_path: str,
     source: LayerSource,
     max_pixels: int,
-    towgs84_override: list[float] | None = None,
 ) -> LayerDetail:
-    """Open a GeoTIFF safely, sample <=512x512 overview, compute stats, and classify.
-
-    ``towgs84_override`` replaces the datum shift of a custom CRS (manual user input).
-    """
+    """Open a GeoTIFF safely, sample <=512x512 overview, compute stats, and classify."""
     started = time.perf_counter()
     file_size = path.stat().st_size
 
@@ -624,7 +620,6 @@ def inspect_geotiff_header(
         datum = resolve_datum(
             crs_wkt or crs.to_wkt(),
             is_custom_crs=is_custom_crs,
-            towgs84_override=towgs84_override,
             center=(0.5 * (eff_bounds[0] + eff_bounds[2]), 0.5 * (eff_bounds[1] + eff_bounds[3])),
         )
         georef_crs = RasterioCRS.from_wkt(datum.crs_wkt)
