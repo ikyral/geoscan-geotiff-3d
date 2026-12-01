@@ -15,12 +15,12 @@ import {
   parseRescale,
 } from "../utils/colormap";
 import { formatNumber, formatPercent } from "../utils/format";
-import { isTerrainCapable } from "../utils/demTerrainProvider";
+import { isTerrainCapable } from "../utils/terrainHelpers";
 import { buildQuickPresets, percentileRescale, validateExpression } from "../utils/spectral";
 import styles from "./StyleControls.module.css";
 import ui from "./ui.module.css";
 
-const STYLE_DEBOUNCE_MS = 150;
+const STYLE_DEBOUNCE_MS = 280;
 
 interface StyleControlsProps {
   detail: LayerDetail;
@@ -372,7 +372,8 @@ function ContinuousControls({
             />
           )}
           <p className={ui.hint}>
-            Ортофото и подложка автоматически накладываются на реальный рельеф.
+            Уточняет глобальный 3D-рельеф высокоточным DEM в границах этого слоя; ортофото и слои
+            сверху лягут на его поверхность.
           </p>
         </>
       )}

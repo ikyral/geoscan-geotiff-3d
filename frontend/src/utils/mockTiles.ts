@@ -1,6 +1,7 @@
 import type { BandStats, LayerDetail, RenderParams } from "../types/api";
-import { hexToRgb, parseRescale, parseStops, sampleRgbStops, type Rgb } from "./colormap";
-import { splitLonIntervals } from "./demTerrainProvider";
+import { hexToRgb, parseRescale, parseStops, writeRgbStops } from "./colormap";
+import { splitLonIntervals } from "./terrainHelpers";
+import { TERRARIUM_MAX_ZOOM, type GlobalTerrainSource } from "./globalTerrainSource";
 
 /**
  * Mock tiles are drawn on the main thread: 128 px is 4x less work than 256 px and Cesium
@@ -165,16 +166,21 @@ export function renderMockTile(
         continue;
       }
 
-      let rgb: Rgb;
       if (kind === "categorical") {
         const f = field(u, v, phase);
-        rgb = categories.length
-          ? categories[Math.min(categories.length - 1, Math.floor(f * categories.length))]
-          : sampleRgbStops(continuousStops, f);
+        if (categories.length) {
+          const rgb =
+            categories[Math.min(categories.length - 1, Math.floor(f * categories.length))];
+          data[offset] = rgb[0];
+          data[offset + 1] = rgb[1];
+          data[offset + 2] = rgb[2];
+        } else {
+          writeRgbStops(continuousStops, f, data, offset);
+        }
       } else if (isExpression) {
-        rgb = sampleRgbStops(continuousStops, field(u, v, phase));
+        writeRgbStops(continuousStops, field(u, v, phase), data, offset);
       } else {
-        rgb = sampleRgbStops(continuousStops, single(u, v));
+        writeRgbStops(continuousStops, single(u, v), data, offset);
         if (hillshade) {
           const dzdx = (elev(u + delta, v) - elev(u - delta, v)) * zScale;
           const dzdy = (elev(u, v + delta) - elev(u, v - delta)) * zScale;
@@ -183,13 +189,12 @@ export function renderMockTile(
           const shade =
             sinAlt * Math.cos(slope) + cosAlt * Math.sin(slope) * Math.cos(sunAz - aspect);
           const k = 0.35 + 0.65 * Math.max(0, shade);
-          rgb = [rgb[0] * k, rgb[1] * k, rgb[2] * k];
+          data[offset] *= k;
+          data[offset + 1] *= k;
+          data[offset + 2] *= k;
         }
       }
 
-      data[offset] = rgb[0];
-      data[offset + 1] = rgb[1];
-      data[offset + 2] = rgb[2];
       data[offset + 3] = 255;
     }
   }
@@ -201,14 +206,16 @@ export function renderMockTile(
 /**
  * Procedurally sample a Float32 heightmap tile (in meters) for mock 3D terrain mode.
  * Vertices are placed on the exact tile grid (`0..size-1`) so adjacent tiles share identical
- * edge elevations without seams. Vertices outside `bounds_wgs84` receive `0`.
+ * edge elevations without seams. Vertices outside `bounds_wgs84` receive `fill`.
  */
 export function renderMockTerrainTile(
   tile: DegreeRectangle,
   layer: LayerDetail,
   size = 65,
+  fill = 0,
 ): Float32Array {
   const heights = new Float32Array(size * size);
+  if (fill !== 0) heights.fill(fill);
   if (!layer.bounds_wgs84 || size <= 0) return heights;
 
   const [west, south, east, north] = layer.bounds_wgs84;
@@ -245,9 +252,49 @@ export function renderMockTerrainTile(
       const f = elev(u, v);
       const raw = stat ? p2 + (f - 0.1) * 1.25 * spread : f * 255;
       const clamped = Math.min(maxElev, Math.max(minElev, raw));
-      heights[row * size + col] = Number.isFinite(clamped) ? clamped : 0;
+      heights[row * size + col] = Number.isFinite(clamped) ? clamped : fill;
     }
   }
 
   return heights;
+}
+
+function mockGlobalElevation(lonDeg: number, latDeg: number): number {
+  const macro =
+    120 +
+    55 * Math.sin((lonDeg * Math.PI) / 18) * Math.cos((latDeg * Math.PI) / 14) +
+    35 * Math.cos((lonDeg * Math.PI) / 4.5 + (latDeg * Math.PI) / 3.2) +
+    15 * Math.sin(lonDeg * 2.3 - latDeg * 1.7);
+  return Math.max(20, Math.min(220, macro));
+}
+
+/**
+ * Deterministic procedural global terrain source for `mockMode = true`, avoiding external
+ * network requests while draping mock layers onto continuous rolling hills.
+ */
+export function createMockGlobalTerrainSource(): GlobalTerrainSource {
+  return {
+    maxGeoLevel: TERRARIUM_MAX_ZOOM + 1,
+    sampleRect(rect, _geoLevel, size) {
+      const heights = new Float32Array(Math.max(0, size * size));
+      if (size <= 0) {
+        return Promise.resolve({ heights, hasData: false });
+      }
+      const denom = size > 1 ? size - 1 : 1;
+      for (let row = 0; row < size; row += 1) {
+        const lat = rect.north - (row / denom) * (rect.north - rect.south);
+        for (let col = 0; col < size; col += 1) {
+          const lon = rect.west + (col / denom) * (rect.east - rect.west);
+          heights[row * size + col] = mockGlobalElevation(lon, lat);
+        }
+      }
+      return Promise.resolve({ heights, hasData: true });
+    },
+    samplePoint(lonDeg, latDeg) {
+      return Promise.resolve(mockGlobalElevation(lonDeg, latDeg));
+    },
+    clear() {
+      // Stateless procedural field: nothing to clear.
+    },
+  };
 }

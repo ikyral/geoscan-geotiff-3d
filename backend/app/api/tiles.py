@@ -3,21 +3,58 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+import hashlib
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from rasterio.errors import RasterioError, RasterioIOError
 
-from app.db import LayerRepository
+from app.db import LayerRepository, StoredLayerRecord
 from app.schemas import ResamplingMethod
 from app.services.tiler import (
     DEFAULT_TERRAIN_SIZE,
     MAX_TERRAIN_SIZE,
     MIN_TERRAIN_SIZE,
+    TileFormat,
     TileService,
 )
 
 router = APIRouter(prefix="/tiles", tags=["tiles"])
+
+CACHE_CONTROL_READY = "public, max-age=3600, stale-while-revalidate=86400"
+
+
+def compute_layer_etag(record: StoredLayerRecord, variant_key: object) -> str:
+    """Compute a deterministic strong ETag for a ready layer tile or preview."""
+    active_path = record.cog_path if record.cog_path is not None else record.source_path
+    payload = repr(
+        (
+            record.detail.id,
+            str(active_path),
+            record.mtime_ns,
+            record.detail.cog_size_bytes,
+            variant_key,
+        )
+    ).encode("utf-8")
+    digest = hashlib.blake2b(payload, digest_size=8).hexdigest()
+    return f'"{digest}"'
+
+
+def matches_if_none_match(header_value: str | None, etag: str) -> bool:
+    """Return True if an HTTP If-None-Match header matches the given ETag."""
+    if not header_value:
+        return False
+    target = etag.removeprefix("W/").strip()
+    for raw_item in header_value.split(","):
+        candidate = raw_item.strip()
+        if not candidate:
+            continue
+        if candidate == "*":
+            return True
+        if candidate.removeprefix("W/").strip() == target:
+            return True
+    return False
 
 
 @router.get(
@@ -57,10 +94,19 @@ async def get_layer_tile(
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layer not found.")
 
-    cache_control = "public, max-age=300" if record.detail.status == "ready" else "no-store"
+    is_ready = record.detail.status == "ready"
+    cache_control = CACHE_CONTROL_READY if is_ready else "no-store"
+    tile_format: TileFormat = (
+        "webp"
+        if (
+            "image/webp" in request.headers.get("accept", "").lower()
+            and record.detail.raster_kind != "categorical"
+        )
+        else "png"
+    )
 
     try:
-        cached_png = tiler.get_cached_tile(
+        prep = tiler.prepare_tile_request(
             record=record,
             z=z,
             x=x,
@@ -75,34 +121,32 @@ async def get_layer_tile(
             z_factor=z_factor,
             resampling=resampling,
             nodata=nodata,
+            tile_format=tile_format,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    if cached_png is not None:
+    headers: dict[str, str] = {"Cache-Control": cache_control, "Vary": "Accept"}
+    if is_ready:
+        etag = compute_layer_etag(record, prep.cache_key)
+        headers["ETag"] = etag
+        if matches_if_none_match(request.headers.get("if-none-match"), etag):
+            return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+
+    media_type = "image/webp" if tile_format == "webp" else "image/png"
+    cached_tile = tiler.get_cached_tile_prepared(prep)
+    if cached_tile is not None:
         return Response(
-            content=cached_png,
-            media_type="image/png",
-            headers={"Cache-Control": cache_control},
+            content=cached_tile,
+            media_type=media_type,
+            headers=headers,
         )
 
     try:
-        png_bytes = await asyncio.to_thread(
-            tiler.render_tile,
-            record=record,
-            z=z,
-            x=x,
-            y=y,
-            bidx=bidx,
-            expression=expression,
-            rescale=rescale,
-            colormap=colormap,
-            hillshade=hillshade,
-            azimuth=azimuth,
-            altitude=altitude,
-            z_factor=z_factor,
-            resampling=resampling,
-            nodata=nodata,
+        loop = asyncio.get_running_loop()
+        tile_bytes = await loop.run_in_executor(
+            tiler.executor,
+            functools.partial(tiler.render_tile_prepared, prep),
         )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -122,9 +166,9 @@ async def get_layer_tile(
         ) from exc
 
     return Response(
-        content=png_bytes,
-        media_type="image/png",
-        headers={"Cache-Control": cache_control},
+        content=tile_bytes,
+        media_type=media_type,
+        headers=headers,
     )
 
 
@@ -180,10 +224,11 @@ async def get_layer_terrain_tile(
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layer not found.")
 
-    cache_control = "public, max-age=300" if record.detail.status == "ready" else "no-store"
+    is_ready = record.detail.status == "ready"
+    cache_control = CACHE_CONTROL_READY if is_ready else "no-store"
 
     try:
-        cached = tiler.get_cached_terrain_tile(
+        prep = tiler.prepare_terrain_request(
             record=record,
             z=z,
             x=x,
@@ -196,29 +241,33 @@ async def get_layer_terrain_tile(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    base_headers: dict[str, str] = {
+        "Cache-Control": cache_control,
+        "X-Terrain-Size": str(size),
+    }
+    if is_ready:
+        etag = compute_layer_etag(record, prep.cache_key)
+        base_headers["ETag"] = etag
+        if matches_if_none_match(request.headers.get("if-none-match"), etag):
+            return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=base_headers)
+
+    cached = tiler.get_cached_terrain_tile_prepared(prep)
     if cached is not None:
         payload, has_data = cached
         return Response(
             content=payload,
             media_type="application/octet-stream",
             headers={
-                "Cache-Control": cache_control,
-                "X-Terrain-Size": str(size),
+                **base_headers,
                 "X-Terrain-Has-Data": "1" if has_data else "0",
             },
         )
 
     try:
-        payload, has_data = await asyncio.to_thread(
-            tiler.render_terrain_tile,
-            record=record,
-            z=z,
-            x=x,
-            y=y,
-            size=size,
-            resampling=resampling,
-            nodata=nodata,
-            fill=fill,
+        loop = asyncio.get_running_loop()
+        payload, has_data = await loop.run_in_executor(
+            tiler.executor,
+            functools.partial(tiler.render_terrain_tile_prepared, prep),
         )
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -241,8 +290,7 @@ async def get_layer_terrain_tile(
         content=payload,
         media_type="application/octet-stream",
         headers={
-            "Cache-Control": cache_control,
-            "X-Terrain-Size": str(size),
+            **base_headers,
             "X-Terrain-Has-Data": "1" if has_data else "0",
         },
     )

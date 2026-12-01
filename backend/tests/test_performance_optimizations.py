@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
+import math
 import shutil
 import threading
 import time
@@ -39,9 +41,11 @@ from app.services.tiler import (
     _encode_rgba_png,
     _extract_array_and_valid,
     _rescale_channel_to_u8,
+    _select_overview_level,
     evaluate_expression,
     get_colormap_lut,
     transparent_tile_png,
+    transparent_tile_webp,
 )
 
 
@@ -998,3 +1002,511 @@ def test_parallel_scan_input_directory_discovers_multiple_layers_idempotently(
         assert len(repo.list_summaries()) == 3
     finally:
         pipeline.shutdown(wait=True)
+
+
+def test_try_read_tile_fast_partial_alpha_nodata_edge_and_cubic_do_not_fallback(
+    tmp_path: Path,
+    synthetic_rgba_ortho: Path,
+) -> None:
+    """_try_read_tile_fast handles partial alpha, partial nodata, edges, and cubic in RAM."""
+    tms = _tms()
+    tiler = TileService(cache_size=64)
+    try:
+        # 1. Partial-alpha + edge tile on UTM uint8 RGBA ortho (nearest, bilinear, cubic)
+        ortho_det = inspect_geotiff_header(
+            path=synthetic_rgba_ortho,
+            layer_id="fast-ortho",
+            display_name="ortho.tif",
+            relative_path="ortho.tif",
+            source="preloaded",
+            max_pixels=10_000_000,
+        )
+        assert ortho_det.bounds_wgs84 is not None
+        tl_tile = tms.tile(ortho_det.bounds_wgs84[0], ortho_det.bounds_wgs84[3], 17)
+        with tiler._dataset_lease():
+            gen, epoch = tiler._current_generation_and_epoch(ortho_det.id)
+            meta = tiler._load_dataset_meta(ortho_det.id, synthetic_rgba_ortho, gen, epoch)
+            xy = tms.xy_bounds(tl_tile)
+            tile_res = (xy.right - xy.left) / float(TILE_SIZE)
+            ovr_idx = _select_overview_level(meta.overviews, tile_res / meta.native_res_3857)
+            ds = tiler._get_dataset(ortho_det.id, synthetic_rgba_ortho, ovr_idx, gen, epoch)
+            for method in ("nearest", "bilinear", "cubic"):
+                fast_res = tiler._try_read_tile_fast(
+                    ds=ds,
+                    meta=meta,
+                    detail=ortho_det,
+                    base_bands=[1, 2, 3],
+                    shifted_alpha=False,
+                    eff_ds_nodata=None,
+                    eff_resampling=method,  # type: ignore[arg-type]
+                    bx0=xy.left,
+                    by0=xy.bottom,
+                    bx1=xy.right,
+                    by1=xy.top,
+                    out_dim=TILE_SIZE,
+                )
+                assert fast_res is not None
+                fast_data, fast_valid = fast_res
+                assert fast_valid.any()
+                if method in ("nearest", "bilinear"):
+                    ref_data, ref_valid = _reference_rio_tiler_tile(
+                        synthetic_rgba_ortho,
+                        tl_tile.z,
+                        tl_tile.x,
+                        tl_tile.y,
+                        indexes=[1, 2, 3],
+                        resampling=method,
+                    )
+                    assert int(np.sum(fast_valid != ref_valid)) == 0
+                    assert np.array_equal(fast_data[:, fast_valid], ref_data[:, ref_valid])
+
+        # 2. Partial-nodata uint16 UTM raster (nearest, bilinear, cubic)
+        u16_path = tmp_path / "partial_nodata_u16.tif"
+        u16_arr = np.full((128, 128), 2500, dtype=np.uint16)
+        u16_arr[:40, :40] = 65535
+        with rasterio.open(
+            u16_path,
+            "w",
+            driver="GTiff",
+            width=128,
+            height=128,
+            count=1,
+            dtype="uint16",
+            crs="EPSG:32636",
+            transform=from_origin(500000.0, 6600000.0, 1.0, 1.0),
+            nodata=65535,
+        ) as dst:
+            dst.write(u16_arr, 1)
+
+        u16_det = inspect_geotiff_header(
+            path=u16_path,
+            layer_id="fast-u16",
+            display_name="partial_nodata_u16.tif",
+            relative_path="partial_nodata_u16.tif",
+            source="preloaded",
+            max_pixels=10_000_000,
+        )
+        assert u16_det.bounds_wgs84 is not None
+        ut = tms.tile(
+            0.5 * (u16_det.bounds_wgs84[0] + u16_det.bounds_wgs84[2]),
+            0.5 * (u16_det.bounds_wgs84[1] + u16_det.bounds_wgs84[3]),
+            17,
+        )
+        with tiler._dataset_lease():
+            gen, epoch = tiler._current_generation_and_epoch(u16_det.id)
+            meta_u16 = tiler._load_dataset_meta(u16_det.id, u16_path, gen, epoch)
+            xy_u16 = tms.xy_bounds(ut)
+            ds_u16 = tiler._get_dataset(u16_det.id, u16_path, -1, gen, epoch)
+            for method in ("nearest", "bilinear", "cubic"):
+                fast_u16 = tiler._try_read_tile_fast(
+                    ds=ds_u16,
+                    meta=meta_u16,
+                    detail=u16_det,
+                    base_bands=[1],
+                    shifted_alpha=False,
+                    eff_ds_nodata=65535.0,
+                    eff_resampling=method,  # type: ignore[arg-type]
+                    bx0=xy_u16.left,
+                    by0=xy_u16.bottom,
+                    bx1=xy_u16.right,
+                    by1=xy_u16.top,
+                    out_dim=TILE_SIZE,
+                )
+                assert fast_u16 is not None
+                f_data, f_valid = fast_u16
+                assert f_valid.any()
+                assert not f_valid.all()
+                ref_u16_d, ref_u16_v = _reference_rio_tiler_tile(
+                    u16_path,
+                    ut.z,
+                    ut.x,
+                    ut.y,
+                    indexes=[1],
+                    resampling=method,
+                    nodata=65535.0,
+                )
+                assert int(np.sum(f_valid != ref_u16_v)) <= 2
+                both = f_valid & ref_u16_v
+                assert np.allclose(f_data[:, both], ref_u16_d[:, both], atol=2)
+
+        # 3. Partial-nodata float32 raster (NaN nodata, must not return None or NaN*0)
+        f32_path = tmp_path / "partial_nan_f32.tif"
+        f32_arr = np.linspace(50.0, 150.0, 64 * 64, dtype=np.float32).reshape(64, 64)
+        f32_arr[:20, :20] = np.nan
+        with rasterio.open(
+            f32_path,
+            "w",
+            driver="GTiff",
+            width=64,
+            height=64,
+            count=1,
+            dtype="float32",
+            crs="EPSG:4326",
+            transform=from_origin(30.25, 60.05, 0.0001, 0.0001),
+            nodata=float("nan"),
+        ) as dst:
+            dst.write(f32_arr, 1)
+        f32_det = inspect_geotiff_header(
+            path=f32_path,
+            layer_id="fast-f32",
+            display_name="partial_nan_f32.tif",
+            relative_path="partial_nan_f32.tif",
+            source="preloaded",
+            max_pixels=10_000_000,
+        )
+        ft = tms.tile(30.253, 60.047, 15)
+        with tiler._dataset_lease():
+            gen, epoch = tiler._current_generation_and_epoch(f32_det.id)
+            meta_f32 = tiler._load_dataset_meta(f32_det.id, f32_path, gen, epoch)
+            xy_f32 = tms.xy_bounds(ft)
+            ds_f32 = tiler._get_dataset(f32_det.id, f32_path, -1, gen, epoch)
+            fast_f32 = tiler._try_read_tile_fast(
+                ds=ds_f32,
+                meta=meta_f32,
+                detail=f32_det,
+                base_bands=[1],
+                shifted_alpha=False,
+                eff_ds_nodata=float("nan"),
+                eff_resampling="bilinear",
+                bx0=xy_f32.left,
+                by0=xy_f32.bottom,
+                bx1=xy_f32.right,
+                by1=xy_f32.top,
+                out_dim=TILE_SIZE,
+            )
+            assert fast_f32 is not None
+            ff_data, ff_valid = fast_f32
+            assert ff_valid.any()
+            assert not ff_valid.all()
+            assert np.all(np.isfinite(ff_data[:, ff_valid]))
+    finally:
+        tiler.close()
+
+
+async def test_http_etag_304_and_cache_control_headers(
+    api_client: AsyncClient,
+    tmp_path: Path,
+) -> None:
+    """Ready PNG tiles, terrain .f32 tiles, previews return ETag + 304; /api/presets caches 1d."""
+    presets_resp = await api_client.get("/api/presets")
+    assert presets_resp.status_code == 200
+    assert presets_resp.headers["cache-control"] == "public, max-age=86400"
+
+    # Zero-copy COG DEM so status is immediately ready on upload
+    dem_path = tmp_path / "ready_dem_cog.tif"
+    dem_grid = np.linspace(100.0, 300.0, 256 * 256, dtype=np.float32).reshape(256, 256)
+    with rasterio.open(
+        dem_path,
+        "w",
+        driver="GTiff",
+        width=256,
+        height=256,
+        count=1,
+        dtype="float32",
+        crs="EPSG:4326",
+        transform=from_origin(30.25, 60.05, 0.0001, 0.0001),
+        tiled=True,
+        blockxsize=256,
+        blockysize=256,
+        nodata=-9999.0,
+    ) as dst:
+        dst.write(dem_grid, 1)
+        dst.build_overviews([2], Resampling.average)
+
+    with dem_path.open("rb") as fh:
+        up = await api_client.post(
+            "/api/layers/upload",
+            files=[("files", ("ready_dem_cog.tif", fh, "image/tiff"))],
+        )
+    assert up.status_code == 202
+    layer = up.json()["layers"][0]
+    lid = layer["id"]
+    for _ in range(40):
+        detail_resp = await api_client.get(f"/api/layers/{lid}")
+        if detail_resp.json()["status"] == "ready":
+            break
+        await asyncio.sleep(0.05)
+    assert detail_resp.json()["status"] == "ready"
+
+    expected_cc = "public, max-age=3600, stale-while-revalidate=86400"
+    lon_mid = 0.5 * (layer["bounds_wgs84"][0] + layer["bounds_wgs84"][2])
+    lat_mid = 0.5 * (layer["bounds_wgs84"][1] + layer["bounds_wgs84"][3])
+    tile = _tms().tile(lon_mid, lat_mid, 14)
+
+    # 1. PNG tile ETag + 304
+    t_url = f"/tiles/{lid}/{tile.z}/{tile.x}/{tile.y}.png"
+    r1 = await api_client.get(t_url)
+    assert r1.status_code == 200
+    assert r1.headers["cache-control"] == expected_cc
+    etag = r1.headers["etag"]
+    assert etag
+
+    r_304 = await api_client.get(t_url, headers={"If-None-Match": etag})
+    assert r_304.status_code == 304
+    assert r_304.content == b""
+    assert r_304.headers["etag"] == etag
+    assert r_304.headers["cache-control"] == expected_cc
+
+    r_weak_304 = await api_client.get(t_url, headers={"If-None-Match": f'"other", W/{etag}'})
+    assert r_weak_304.status_code == 304
+
+    r_miss = await api_client.get(t_url, headers={"If-None-Match": '"stale-etag"'})
+    assert r_miss.status_code == 200
+
+    # 2. Terrain .f32 tile ETag + 304
+    x_tiles = 2 << 14
+    y_tiles = 1 << 14
+    tx = max(0, min(x_tiles - 1, int(math.floor((lon_mid + 180.0) / 360.0 * x_tiles))))
+    ty = max(0, min(y_tiles - 1, int(math.floor((90.0 - lat_mid) / 180.0 * y_tiles))))
+    ter_url = f"/tiles/{lid}/terrain/14/{tx}/{ty}.f32?size=33"
+    tr1 = await api_client.get(ter_url)
+    assert tr1.status_code == 200
+    assert tr1.headers["cache-control"] == expected_cc
+    ter_etag = tr1.headers["etag"]
+    assert ter_etag
+
+    tr_304 = await api_client.get(ter_url, headers={"If-None-Match": ter_etag})
+    assert tr_304.status_code == 304
+    assert tr_304.content == b""
+    assert tr_304.headers["etag"] == ter_etag
+    assert tr_304.headers["cache-control"] == expected_cc
+    assert tr_304.headers["x-terrain-size"] == "33"
+
+    # 3. Preview ETag + 304
+    prev_url = f"/api/layers/{lid}/preview.png?max_size=128"
+    pr1 = await api_client.get(prev_url)
+    assert pr1.status_code == 200
+    assert pr1.headers["cache-control"] == expected_cc
+    prev_etag = pr1.headers["etag"]
+    assert prev_etag
+
+    pr_304 = await api_client.get(prev_url, headers={"If-None-Match": prev_etag})
+    assert pr_304.status_code == 304
+    assert pr_304.content == b""
+    assert pr_304.headers["etag"] == prev_etag
+    assert pr_304.headers["cache-control"] == expected_cc
+
+
+def test_byte_bounded_tile_caches_eviction_oversized_guard_and_executor_shutdown(
+    synthetic_float32_dem: Path,
+) -> None:
+    """Byte-bounded LRUCache evicts by byte size, skips oversized items, and close() stops pool."""
+    det = inspect_geotiff_header(
+        path=synthetic_float32_dem,
+        layer_id="byte-dem",
+        display_name="dem_float32.tif",
+        relative_path="dem_float32.tif",
+        source="preloaded",
+        max_pixels=10_000_000,
+    )
+    assert det.bounds_wgs84 is not None
+    rec = StoredLayerRecord(
+        detail=det,
+        source_path=synthetic_float32_dem,
+        cog_path=None,
+        file_size_bytes=synthetic_float32_dem.stat().st_size,
+        mtime_ns=synthetic_float32_dem.stat().st_mtime_ns,
+    )
+
+    # Tiny byte limits (< actual rendered tile / raw / terrain sizes) must not raise ValueError
+    tiler = TileService(
+        cache_size=64,
+        max_workers=2,
+        max_open_datasets=8,
+        tile_cache_max_bytes=512,
+        raw_cache_max_bytes=1024,
+        terrain_cache_max_bytes=512,
+    )
+    try:
+        assert tiler.executor._max_workers == 2
+        assert tiler._max_open_datasets == 8
+
+        # Byte-based eviction on _cache
+        tiler._cache_put(tiler._cache, ("k1",), b"a" * 240)
+        tiler._cache_put(tiler._cache, ("k2",), b"b" * 240)
+        assert ("k1",) in tiler._cache and ("k2",) in tiler._cache
+        tiler._cache_put(tiler._cache, ("k3",), b"c" * 240)
+        assert ("k1",) not in tiler._cache
+        assert ("k2",) in tiler._cache and ("k3",) in tiler._cache
+
+        # Oversized guard must silently skip without raising or evicting existing items
+        tiler._cache_put(tiler._cache, ("huge",), b"x" * 1024)
+        assert ("huge",) not in tiler._cache
+        assert ("k2",) in tiler._cache and ("k3",) in tiler._cache
+
+        # Rendering PNG & terrain larger than 512 bytes succeeds cleanly
+        lon_mid = 0.5 * (det.bounds_wgs84[0] + det.bounds_wgs84[2])
+        lat_mid = 0.5 * (det.bounds_wgs84[1] + det.bounds_wgs84[3])
+        tile = _tms().tile(lon_mid, lat_mid, 15)
+        png = tiler.render_tile(record=rec, z=tile.z, x=tile.x, y=tile.y)
+        assert len(png) > 512
+        assert len(tiler._cache) == 2
+
+        x_tiles = 2 << 14
+        y_tiles = 1 << 14
+        tx = max(0, min(x_tiles - 1, int(math.floor((lon_mid + 180.0) / 360.0 * x_tiles))))
+        ty = max(0, min(y_tiles - 1, int(math.floor((90.0 - lat_mid) / 180.0 * y_tiles))))
+        ter_bytes, has_data = tiler.render_terrain_tile(record=rec, z=14, x=tx, y=ty, size=33)
+        assert has_data is True
+        assert len(ter_bytes) == 33 * 33 * 4
+        assert len(tiler._terrain_cache) == 0
+    finally:
+        tiler.close()
+
+    with pytest.raises(RuntimeError):
+        tiler.executor.submit(lambda: None)
+
+
+async def test_webp_content_negotiation_and_categorical_fallback(
+    api_client: AsyncClient,
+    tmp_path: Path,
+) -> None:
+    """Negotiate WebP for non-categorical tiles via Accept header; keep categorical as PNG."""
+    # 1. Non-categorical RGB ortho COG (256x256 with gradient so WebP < PNG)
+    rgb_path = tmp_path / "ortho_rgb_cog.tif"
+    yy, xx = np.mgrid[0:256, 0:256]
+    rgb = np.stack(
+        [
+            ((xx * 3 + yy) % 256).astype(np.uint8),
+            ((xx + yy * 5) % 256).astype(np.uint8),
+            (((xx ^ yy) * 2) % 256).astype(np.uint8),
+        ],
+        axis=0,
+    )
+    with rasterio.open(
+        rgb_path,
+        "w",
+        driver="GTiff",
+        width=256,
+        height=256,
+        count=3,
+        dtype="uint8",
+        crs="EPSG:4326",
+        transform=from_origin(30.25, 60.05, 0.0001, 0.0001),
+        tiled=True,
+        blockxsize=256,
+        blockysize=256,
+    ) as dst:
+        dst.write(rgb)
+        dst.build_overviews([2], Resampling.average)
+
+    with rgb_path.open("rb") as fh:
+        up = await api_client.post(
+            "/api/layers/upload",
+            files=[("files", ("ortho_rgb_cog.tif", fh, "image/tiff"))],
+        )
+    assert up.status_code == 202
+    rgb_layer = up.json()["layers"][0]
+    rgb_id = rgb_layer["id"]
+    for _ in range(40):
+        detail_resp = await api_client.get(f"/api/layers/{rgb_id}")
+        if detail_resp.json()["status"] == "ready":
+            break
+        await asyncio.sleep(0.05)
+    assert detail_resp.json()["status"] == "ready"
+    assert detail_resp.json()["raster_kind"] != "categorical"
+
+    lon_mid = 0.5 * (rgb_layer["bounds_wgs84"][0] + rgb_layer["bounds_wgs84"][2])
+    lat_mid = 0.5 * (rgb_layer["bounds_wgs84"][1] + rgb_layer["bounds_wgs84"][3])
+    tile = _tms().tile(lon_mid, lat_mid, 14)
+    tile_url = f"/tiles/{rgb_id}/{tile.z}/{tile.x}/{tile.y}.png"
+
+    def _vary_tokens(resp_headers: Any) -> set[str]:
+        return {v.strip() for v in resp_headers.get("vary", "").split(",") if v.strip()}
+
+    # Without image/webp in Accept -> PNG with Vary: Accept
+    png_resp = await api_client.get(tile_url, headers={"Accept": "image/png,*/*"})
+    assert png_resp.status_code == 200
+    assert png_resp.headers["content-type"] == "image/png"
+    assert "Accept" in _vary_tokens(png_resp.headers)
+    png_etag = png_resp.headers["etag"]
+    png_rgba = _decode_png_rgba(png_resp.content)
+    assert png_rgba.shape == (TILE_SIZE, TILE_SIZE, 4)
+
+    # With Accept: image/webp,image/png,*/* -> WebP, smaller than PNG, distinct ETag, Vary: Accept
+    webp_resp = await api_client.get(tile_url, headers={"Accept": "image/webp,image/png,*/*"})
+    assert webp_resp.status_code == 200
+    assert webp_resp.headers["content-type"] == "image/webp"
+    assert "Accept" in _vary_tokens(webp_resp.headers)
+    webp_etag = webp_resp.headers["etag"]
+    assert webp_etag
+    assert webp_etag != png_etag
+
+    webp_img = Image.open(io.BytesIO(webp_resp.content))
+    assert webp_img.format == "WEBP"
+    assert webp_img.mode == "RGBA"
+    assert webp_img.size == (TILE_SIZE, TILE_SIZE)
+    assert len(webp_resp.content) < len(png_resp.content)
+
+    # Cached WebP hit & 304 on matching If-None-Match (with Vary: Accept)
+    webp_cached_resp = await api_client.get(
+        tile_url, headers={"Accept": "image/webp,image/png,*/*"}
+    )
+    assert webp_cached_resp.status_code == 200
+    assert webp_cached_resp.headers["content-type"] == "image/webp"
+    assert "Accept" in _vary_tokens(webp_cached_resp.headers)
+
+    webp_304 = await api_client.get(
+        tile_url,
+        headers={"Accept": "image/webp,image/png,*/*", "If-None-Match": webp_etag},
+    )
+    assert webp_304.status_code == 304
+    assert webp_304.content == b""
+    assert webp_304.headers["etag"] == webp_etag
+    assert "Accept" in _vary_tokens(webp_304.headers)
+
+    # Culled/out-of-bounds tile with Accept: image/webp returns transparent WebP
+    oob_resp = await api_client.get(
+        f"/tiles/{rgb_id}/14/0/0.png",
+        headers={"Accept": "image/webp"},
+    )
+    assert oob_resp.status_code == 200
+    assert oob_resp.headers["content-type"] == "image/webp"
+    assert "Accept" in _vary_tokens(oob_resp.headers)
+    assert oob_resp.content == transparent_tile_webp()
+    oob_img = Image.open(io.BytesIO(oob_resp.content))
+    assert oob_img.format == "WEBP"
+    assert oob_img.size == (TILE_SIZE, TILE_SIZE)
+    assert np.all(np.asarray(oob_img.convert("RGBA")) == 0)
+
+    # 2. Categorical layer with Accept: image/webp still returns image/png
+    cat_path = tmp_path / "landcover_cog.tif"
+    cat_arr = np.full((256, 256), 2, dtype=np.uint8)
+    cat_arr[:128, :] = 1
+    with rasterio.open(
+        cat_path,
+        "w",
+        driver="GTiff",
+        width=256,
+        height=256,
+        count=1,
+        dtype="uint8",
+        crs="EPSG:4326",
+        transform=from_origin(30.25, 60.05, 0.0001, 0.0001),
+        tiled=True,
+        blockxsize=256,
+        blockysize=256,
+    ) as dst:
+        dst.write(cat_arr, 1)
+        dst.write_colormap(1, {1: (45, 122, 71, 255), 2: (212, 184, 74, 255)})
+        dst.build_overviews([2], Resampling.nearest)
+
+    with cat_path.open("rb") as fh:
+        cat_up = await api_client.post(
+            "/api/layers/upload",
+            files=[("files", ("landcover_cog.tif", fh, "image/tiff"))],
+        )
+    assert cat_up.status_code == 202
+    cat_layer = cat_up.json()["layers"][0]
+    cat_id = cat_layer["id"]
+    assert cat_layer["raster_kind"] == "categorical"
+
+    cat_resp = await api_client.get(
+        f"/tiles/{cat_id}/{tile.z}/{tile.x}/{tile.y}.png",
+        headers={"Accept": "image/webp,image/png,*/*"},
+    )
+    assert cat_resp.status_code == 200
+    assert cat_resp.headers["content-type"] == "image/png"
+    assert "Accept" in _vary_tokens(cat_resp.headers)
+    cat_rgba = _decode_png_rgba(cat_resp.content)
+    assert cat_rgba.shape == (TILE_SIZE, TILE_SIZE, 4)

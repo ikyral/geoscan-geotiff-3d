@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import threading
 from pathlib import Path
 from typing import Annotated
@@ -11,6 +12,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from rasterio.errors import RasterioError, RasterioIOError
 
+from app.api.tiles import CACHE_CONTROL_READY, compute_layer_etag, matches_if_none_match
 from app.config import Settings
 from app.db import LayerRepository
 from app.schemas import (
@@ -247,7 +249,11 @@ async def query_layer_point(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layer not found.")
 
     try:
-        return await asyncio.to_thread(tiler.query_point, record, lon, lat, expression)
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            tiler.executor,
+            functools.partial(tiler.query_point, record, lon, lat, expression),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except (LookupError, FileNotFoundError) as exc:
@@ -286,17 +292,29 @@ async def get_layer_preview(
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Layer not found.")
 
-    cache_control = "public, max-age=300" if record.detail.status == "ready" else "no-store"
+    is_ready = record.detail.status == "ready"
+    cache_control = CACHE_CONTROL_READY if is_ready else "no-store"
+    headers: dict[str, str] = {"Cache-Control": cache_control}
+    if is_ready:
+        etag = compute_layer_etag(record, ("preview", max_size))
+        headers["ETag"] = etag
+        if matches_if_none_match(request.headers.get("if-none-match"), etag):
+            return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+
     cached_png = tiler.get_cached_preview(record, max_size)
     if cached_png is not None:
         return Response(
             content=cached_png,
             media_type="image/png",
-            headers={"Cache-Control": cache_control},
+            headers=headers,
         )
 
     try:
-        png_bytes = await asyncio.to_thread(tiler.render_preview, record, max_size)
+        loop = asyncio.get_running_loop()
+        png_bytes = await loop.run_in_executor(
+            tiler.executor,
+            functools.partial(tiler.render_preview, record, max_size),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -315,5 +333,5 @@ async def get_layer_preview(
     return Response(
         content=png_bytes,
         media_type="image/png",
-        headers={"Cache-Control": cache_control},
+        headers=headers,
     )

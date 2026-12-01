@@ -5,6 +5,7 @@ import {
   GeographicTilingScheme,
   HeightmapTerrainData,
   Math as CesiumMath,
+  RequestState,
   Resource,
   TerrainProvider,
   TileAvailability,
@@ -12,64 +13,189 @@ import {
   type TerrainData,
 } from "cesium";
 
-import type { ContinuousSubKind, LayerDetail, LayerStatus, RasterKind } from "../types/api";
+import type { LayerDetail } from "../types/api";
+import type { GlobalTerrainSource } from "./globalTerrainSource";
 import type { DegreeRectangle } from "./mockTiles";
+import {
+  computeDemElevationStats,
+  computeLayerCameraFraming,
+  DEFAULT_TERRAIN_TILE_SIZE,
+  GLOBAL_TERRAIN_ID,
+  GLOBAL_TERRAIN_TILE_SIZE,
+  hasValidElevationData,
+  isTerrainCapable,
+  LOCAL_DEM_NODATA_SENTINEL,
+  LOCAL_DEM_NODATA_THRESHOLD,
+  splitLonIntervals,
+  type LayerCameraFraming,
+} from "./terrainHelpers";
 
-export const DEFAULT_TERRAIN_TILE_SIZE = 65;
+export {
+  computeDemElevationStats,
+  computeLayerCameraFraming,
+  DEFAULT_TERRAIN_TILE_SIZE,
+  GLOBAL_TERRAIN_ID,
+  GLOBAL_TERRAIN_TILE_SIZE,
+  hasValidElevationData,
+  isTerrainCapable,
+  LOCAL_DEM_NODATA_SENTINEL,
+  LOCAL_DEM_NODATA_THRESHOLD,
+  splitLonIntervals,
+  type LayerCameraFraming,
+};
 
 const FLAT_TILE_SIZE = 17;
+const GLOBAL_MIN_FETCH_LEVEL = 4;
 const BOUNDS_EPSILON_DEG = 1e-9;
+const DEFAULT_FEATHER_STEPS = 4;
+
+const FLAT_TILE_BUFFER = new Float32Array(FLAT_TILE_SIZE * FLAT_TILE_SIZE);
+let scratchDist = new Uint16Array(0);
+let scratchZeroBase = new Float32Array(0);
 
 export interface DemTerrainProviderOptions {
-  layer: LayerDetail;
-  urlTemplate: string;
+  layer?: LayerDetail | null;
+  urlTemplate?: string;
+  globalSource?: GlobalTerrainSource | null;
   size?: number;
   credit?: Credit | string;
   mockTileGenerator?: (rect: DegreeRectangle, size: number) => Float32Array;
+  onTileReady?: () => void;
 }
 
-export function splitLonIntervals(west: number, east: number): Array<[number, number]> {
-  return west <= east
-    ? [[west, east]]
-    : [
-        [west, 180],
-        [-180, east],
-      ];
+function isValidLocalHeight(value: number): boolean {
+  return Number.isFinite(value) && value > LOCAL_DEM_NODATA_THRESHOLD;
 }
 
-export function computeDemElevationStats(layer: LayerDetail): {
-  min: number;
-  max: number;
-  mean: number;
-} {
-  const stat = layer.bands_stats[0];
-  if (!stat) {
-    return { min: 0, max: 0, mean: 0 };
+function isAllValidLocal(heights: Float32Array): boolean {
+  for (let i = 0; i < heights.length; i += 1) {
+    if (!isValidLocalHeight(heights[i])) {
+      return false;
+    }
   }
-  return {
-    min: Number.isFinite(stat.min) ? stat.min : 0,
-    max: Number.isFinite(stat.max) ? stat.max : 0,
-    mean: Number.isFinite(stat.mean) ? stat.mean : 0,
-  };
+  return true;
 }
 
-export function isTerrainCapable(layer: {
-  raster_kind: RasterKind;
-  sub_kind: ContinuousSubKind | null;
-  status: LayerStatus;
-  bounds_wgs84: [number, number, number, number] | null;
-}): boolean {
-  return (
-    layer.status === "ready" &&
-    Boolean(layer.bounds_wgs84) &&
-    (layer.raster_kind === "dem_elevation" || layer.sub_kind === "elevation")
-  );
+function applyOfflineShiftAndBlend(
+  localHeights: Float32Array,
+  layer: LayerDetail | null,
+  size: number,
+  allValid: boolean,
+): Float32Array {
+  // Offline / blocked Terrarium fallback: normalize local DEM relative to its minimum
+  // so edges blend smoothly to 0 m instead of creating a multi-kilometer vertical cliff.
+  const minBase = layer ? computeDemElevationStats(layer).min : 0;
+  for (let i = 0; i < localHeights.length; i += 1) {
+    if (isValidLocalHeight(localHeights[i])) {
+      localHeights[i] -= minBase;
+    }
+  }
+  if (allValid) {
+    return localHeights;
+  }
+  const count = size * size;
+  if (scratchZeroBase.length < count) {
+    scratchZeroBase = new Float32Array(count);
+  }
+  return blendLocalDemOntoBase(scratchZeroBase.subarray(0, count), localHeights, size);
 }
 
 /**
- * CesiumJS `TerrainProvider` backed by Float32 heightmap tiles (`/tiles/{id}/terrain/{z}/{x}/{y}.f32`)
- * or a procedural mock generator, restricted to the DEM's `bounds_wgs84` so out-of-bounds tiles
- * resolve immediately to a flat zero-height mesh without hitting the backend.
+ * Blend a local high-resolution DEM heightmap smoothly onto a global base heightmap.
+ * Pixels where `localDem <= LOCAL_DEM_NODATA_THRESHOLD` (or non-finite) use `base`, and
+ * valid boundaries feather smoothly over `featherSteps` vertices using a 2-pass L1
+ * chamfer distance transform so DEM edges do not produce vertical cliffs.
+ */
+export function blendLocalDemOntoBase(
+  base: Float32Array,
+  localDem: Float32Array,
+  size: number,
+  featherSteps = DEFAULT_FEATHER_STEPS,
+): Float32Array {
+  const count = size * size;
+  const out = new Float32Array(count);
+  let validCount = 0;
+
+  for (let i = 0; i < count; i += 1) {
+    if (isValidLocalHeight(localDem[i])) {
+      validCount += 1;
+    }
+  }
+
+  if (validCount === 0) {
+    for (let i = 0; i < count; i += 1) {
+      out[i] = Number.isFinite(base[i]) ? base[i] : 0;
+    }
+    return out;
+  }
+
+  if (validCount === count) {
+    out.set(localDem.subarray(0, count));
+    return out;
+  }
+
+  if (featherSteps <= 0) {
+    for (let i = 0; i < count; i += 1) {
+      const baseVal = Number.isFinite(base[i]) ? base[i] : 0;
+      out[i] = isValidLocalHeight(localDem[i]) ? localDem[i] : baseVal;
+    }
+    return out;
+  }
+
+  if (scratchDist.length < count) {
+    scratchDist = new Uint16Array(count);
+  }
+  const dist = scratchDist.subarray(0, count);
+  for (let i = 0; i < count; i += 1) {
+    dist[i] = isValidLocalHeight(localDem[i]) ? featherSteps : 0;
+  }
+
+  // Two-pass L1 distance transform keeping outer tile edges unconstrained unless invalid.
+  for (let row = 0; row < size; row += 1) {
+    const rowOffset = row * size;
+    for (let col = 0; col < size; col += 1) {
+      const idx = rowOffset + col;
+      if (dist[idx] === 0) continue;
+      let d = dist[idx];
+      if (row > 0 && dist[idx - size] + 1 < d) d = dist[idx - size] + 1;
+      if (col > 0 && dist[idx - 1] + 1 < d) d = dist[idx - 1] + 1;
+      dist[idx] = d;
+    }
+  }
+  for (let row = size - 1; row >= 0; row -= 1) {
+    const rowOffset = row * size;
+    for (let col = size - 1; col >= 0; col -= 1) {
+      const idx = rowOffset + col;
+      if (dist[idx] === 0) continue;
+      let d = dist[idx];
+      if (row + 1 < size && dist[idx + size] + 1 < d) d = dist[idx + size] + 1;
+      if (col + 1 < size && dist[idx + 1] + 1 < d) d = dist[idx + 1] + 1;
+      dist[idx] = d;
+    }
+  }
+
+  for (let i = 0; i < count; i += 1) {
+    const baseVal = Number.isFinite(base[i]) ? base[i] : 0;
+    const d = dist[i];
+    if (d === 0 || !isValidLocalHeight(localDem[i])) {
+      out[i] = baseVal;
+    } else if (d >= featherSteps) {
+      out[i] = localDem[i];
+    } else {
+      const t = d / featherSteps;
+      const w = t * t * (3 - 2 * t);
+      out[i] = baseVal * (1 - w) + localDem[i] * w;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * CesiumJS `TerrainProvider` supporting:
+ * 1) Global open-data heightmaps (AWS Terrarium) across the entire planet,
+ * 2) Local Float32 DEM tiles (`/tiles/{id}/terrain/{z}/{x}/{y}.f32` or mock generator), and
+ * 3) Hybrid mode blending a local high-resolution DEM seamlessly onto the global surface.
  */
 export class DemTerrainProvider implements TerrainProvider {
   readonly tilingScheme: GeographicTilingScheme;
@@ -82,17 +208,24 @@ export class DemTerrainProvider implements TerrainProvider {
   readonly maxLevel: number;
   readonly minFetchLevel: number;
 
+  private readonly layer: LayerDetail | null;
   private readonly urlTemplate: string;
   private readonly bounds: [number, number, number, number] | null;
+  private readonly globalSource: GlobalTerrainSource | null;
   private readonly mockTileGenerator?: (rect: DegreeRectangle, size: number) => Float32Array;
+  private readonly onTileReady?: () => void;
   private readonly levelZeroMaximumGeometricError: number;
+  private globalReachable: "unknown" | "online" | "offline" = "unknown";
 
   constructor(options: DemTerrainProviderOptions) {
     this.tilingScheme = new GeographicTilingScheme();
     this.size = options.size ?? DEFAULT_TERRAIN_TILE_SIZE;
-    this.urlTemplate = options.urlTemplate;
-    this.bounds = options.layer.bounds_wgs84;
+    this.layer = options.layer ?? null;
+    this.urlTemplate = options.urlTemplate ?? "";
+    this.bounds = this.layer?.bounds_wgs84 ?? null;
+    this.globalSource = options.globalSource ?? null;
     this.mockTileGenerator = options.mockTileGenerator;
+    this.onTileReady = options.onTileReady;
     this.credit =
       typeof options.credit === "string"
         ? new Credit(options.credit)
@@ -105,38 +238,46 @@ export class DemTerrainProvider implements TerrainProvider {
         this.tilingScheme.getNumberOfXTilesAtLevel(0),
       );
 
-    if (this.bounds) {
+    let demMaxLevel = 12;
+    let demMinFetchLevel = 1;
+    if (this.layer && this.bounds) {
       const [west, south, east, north] = this.bounds;
       const spanLon = Math.max(1e-9, west <= east ? east - west : 180 - west + (east + 180));
       const spanLat = Math.max(1e-9, north - south);
       const pixelDeg = Math.min(
-        spanLon / Math.max(1, options.layer.width),
-        spanLat / Math.max(1, options.layer.height),
+        spanLon / Math.max(1, this.layer.width),
+        spanLat / Math.max(1, this.layer.height),
       );
       const intervals = Math.max(1, this.size - 1);
       const rawMax = Math.ceil(Math.log2(180 / (intervals * pixelDeg)));
-      this.maxLevel = Math.min(18, Math.max(12, Number.isFinite(rawMax) ? rawMax : 15));
+      demMaxLevel = Math.min(16, Math.max(12, Number.isFinite(rawMax) ? rawMax : 15));
 
       const demSpan = Math.max(spanLon, spanLat);
       const rawMin = Math.floor(Math.log2(180 / (demSpan * 4))) - 2;
-      this.minFetchLevel = Math.min(
-        this.maxLevel,
-        Math.max(1, Number.isFinite(rawMin) ? rawMin : 1),
-      );
+      demMinFetchLevel = Math.min(demMaxLevel, Math.max(1, Number.isFinite(rawMin) ? rawMin : 1));
+    }
+
+    const globalMaxLevel = this.globalSource?.maxGeoLevel ?? 0;
+    if (this.globalSource) {
+      this.maxLevel = this.bounds ? Math.max(globalMaxLevel, demMaxLevel) : globalMaxLevel;
+      this.minFetchLevel = demMinFetchLevel;
     } else {
-      this.maxLevel = 12;
-      this.minFetchLevel = 1;
+      this.maxLevel = demMaxLevel;
+      this.minFetchLevel = demMinFetchLevel;
     }
 
     // +1 so computeChildMaskForTile(maxLevel - 1, x, y) includes children at maxLevel.
     this.availability = new TileAvailability(this.tilingScheme, this.maxLevel + 1);
-    this.availability.addAvailableTileRange(
-      0,
-      0,
-      0,
-      this.tilingScheme.getNumberOfXTilesAtLevel(0) - 1,
-      this.tilingScheme.getNumberOfYTilesAtLevel(0) - 1,
-    );
+    const globalCoverageEndLevel = this.globalSource ? globalMaxLevel : 0;
+    for (let level = 0; level <= globalCoverageEndLevel; level += 1) {
+      this.availability.addAvailableTileRange(
+        level,
+        0,
+        0,
+        this.tilingScheme.getNumberOfXTilesAtLevel(level) - 1,
+        this.tilingScheme.getNumberOfYTilesAtLevel(level) - 1,
+      );
+    }
 
     if (this.bounds) {
       const clampedWest = Math.max(-180, Math.min(180, this.bounds[0]));
@@ -144,8 +285,9 @@ export class DemTerrainProvider implements TerrainProvider {
       const clampedEast = Math.max(-180, Math.min(180, this.bounds[2]));
       const clampedNorth = Math.max(-90, Math.min(90, this.bounds[3]));
       const lonIntervals = splitLonIntervals(clampedWest, clampedEast);
+      const startLevel = this.globalSource ? globalMaxLevel + 1 : 1;
 
-      for (let level = 1; level <= this.maxLevel; level += 1) {
+      for (let level = startLevel; level <= this.maxLevel; level += 1) {
         for (const [intWest, intEast] of lonIntervals) {
           const sw = this.tilingScheme.positionToTileXY(
             Cartographic.fromDegrees(intWest, clampedSouth),
@@ -179,6 +321,9 @@ export class DemTerrainProvider implements TerrainProvider {
     if (level < 0 || level > this.maxLevel) {
       return false;
     }
+    if (this.globalSource && level <= this.globalSource.maxGeoLevel) {
+      return true;
+    }
     if (level === 0) {
       return true;
     }
@@ -198,19 +343,12 @@ export class DemTerrainProvider implements TerrainProvider {
     level: number,
     request?: Request,
   ): Promise<TerrainData> | undefined {
+    if (request?.state === RequestState.CANCELLED) {
+      return undefined;
+    }
+
     const childTileMask =
       level < this.maxLevel ? this.availability.computeChildMaskForTile(level, x, y) : 0;
-
-    if (!this.intersectsBounds(x, y, level) || level < this.minFetchLevel) {
-      return Promise.resolve(
-        new HeightmapTerrainData({
-          buffer: new Float32Array(FLAT_TILE_SIZE * FLAT_TILE_SIZE),
-          width: FLAT_TILE_SIZE,
-          height: FLAT_TILE_SIZE,
-          childTileMask,
-        }),
-      );
-    }
 
     const radRect = this.tilingScheme.tileXYToRectangle(x, y, level);
     const rect: DegreeRectangle = {
@@ -220,47 +358,128 @@ export class DemTerrainProvider implements TerrainProvider {
       north: CesiumMath.toDegrees(radRect.north),
     };
 
-    if (this.mockTileGenerator) {
+    const canFetchLocal = Boolean(
+      this.layer &&
+      this.bounds &&
+      (this.mockTileGenerator || this.urlTemplate) &&
+      this.intersectsBounds(x, y, level) &&
+      level >= this.minFetchLevel,
+    );
+
+    if (!canFetchLocal) {
+      if (this.globalSource && level >= GLOBAL_MIN_FETCH_LEVEL) {
+        const sampleSize = GLOBAL_TERRAIN_TILE_SIZE;
+        return this.globalSource.sampleRect(rect, level, sampleSize).then(({ heights }) => {
+          queueMicrotask(() => this.onTileReady?.());
+          return new HeightmapTerrainData({
+            buffer: heights,
+            width: sampleSize,
+            height: sampleSize,
+            childTileMask,
+          });
+        });
+      }
+
+      queueMicrotask(() => this.onTileReady?.());
       return Promise.resolve(
         new HeightmapTerrainData({
-          buffer: this.mockTileGenerator(rect, this.size),
-          width: this.size,
-          height: this.size,
+          buffer: FLAT_TILE_BUFFER,
+          width: FLAT_TILE_SIZE,
+          height: FLAT_TILE_SIZE,
           childTileMask,
         }),
       );
     }
 
-    const url = this.urlTemplate
-      .replace("{z}", String(level))
-      .replace("{x}", String(x))
-      .replace("{y}", String(y));
+    let localHeightsPromise: Promise<Float32Array>;
+    if (this.mockTileGenerator) {
+      localHeightsPromise = Promise.resolve(this.mockTileGenerator(rect, this.size));
+    } else {
+      const url = this.urlTemplate
+        .replace("{z}", String(level))
+        .replace("{x}", String(x))
+        .replace("{y}", String(y));
 
-    const fetchPromise = Resource.fetchArrayBuffer({ url, request });
-    if (!fetchPromise) {
-      return undefined;
+      const fetchPromise = Resource.fetchArrayBuffer({ url, request });
+      if (!fetchPromise) {
+        return undefined;
+      }
+
+      const expectedBytes = this.size * this.size * 4;
+      localHeightsPromise = fetchPromise.then((buffer) => {
+        if (buffer.byteLength !== expectedBytes) {
+          throw new Error(
+            `Unexpected terrain tile byteLength: got ${buffer.byteLength}, expected ${expectedBytes}`,
+          );
+        }
+        return new Float32Array(buffer);
+      });
     }
 
-    const expectedBytes = this.size * this.size * 4;
-    return fetchPromise.then((buffer) => {
-      if (buffer.byteLength !== expectedBytes) {
-        throw new Error(
-          `Unexpected terrain tile byteLength: got ${buffer.byteLength}, expected ${expectedBytes}`,
-        );
-      }
-      const heights = new Float32Array(buffer);
-      for (let i = 0; i < heights.length; i += 1) {
-        if (!Number.isFinite(heights[i])) {
-          heights[i] = 0;
+    const globalSource = this.globalSource;
+    if (!globalSource) {
+      return localHeightsPromise.then((heights) => {
+        for (let i = 0; i < heights.length; i += 1) {
+          if (!isValidLocalHeight(heights[i])) {
+            heights[i] = 0;
+          }
+        }
+        queueMicrotask(() => this.onTileReady?.());
+        return new HeightmapTerrainData({
+          buffer: heights,
+          width: this.size,
+          height: this.size,
+          childTileMask,
+        });
+      });
+    }
+
+    const activeLayer = this.layer;
+    return localHeightsPromise.then(async (localHeights) => {
+      const allValid = isAllValidLocal(localHeights);
+      let buffer: Float32Array;
+
+      if (allValid && this.globalReachable === "online") {
+        buffer = localHeights;
+      } else if (this.globalReachable === "offline") {
+        buffer = applyOfflineShiftAndBlend(localHeights, activeLayer, this.size, allValid);
+      } else {
+        const globalRes = await globalSource.sampleRect(rect, level, this.size);
+        this.globalReachable = globalRes.hasData ? "online" : "offline";
+        if (globalRes.hasData) {
+          buffer = allValid
+            ? localHeights
+            : blendLocalDemOntoBase(globalRes.heights, localHeights, this.size);
+        } else {
+          buffer = applyOfflineShiftAndBlend(localHeights, activeLayer, this.size, allValid);
         }
       }
+
+      queueMicrotask(() => this.onTileReady?.());
       return new HeightmapTerrainData({
-        buffer: heights,
+        buffer,
         width: this.size,
         height: this.size,
         childTileMask,
       });
     });
+  }
+
+  async sampleElevation(lonDeg: number, latDeg: number): Promise<number | null> {
+    if (this.layer && this.bounds && hasValidElevationData(this.layer)) {
+      const [west, south, east, north] = this.bounds;
+      if (
+        latDeg >= south &&
+        latDeg <= north &&
+        splitLonIntervals(west, east).some(([w, e]) => lonDeg >= w && lonDeg <= e)
+      ) {
+        return computeDemElevationStats(this.layer).mean;
+      }
+    }
+    if (this.globalSource) {
+      return this.globalSource.samplePoint(lonDeg, latDeg, 9);
+    }
+    return null;
   }
 
   private intersectsBounds(x: number, y: number, level: number): boolean {

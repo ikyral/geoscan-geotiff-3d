@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 
 import type { ComplexityTier, LayerSummary } from "../types/api";
 import {
@@ -64,7 +64,7 @@ function TierGauge({ tier }: { tier: ComplexityTier }) {
   );
 }
 
-export function LayerCatalog({
+export const LayerCatalog = memo(function LayerCatalog({
   layers,
   viewState,
   selectedId,
@@ -327,4 +327,4 @@ export function LayerCatalog({
       </ul>
     </>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 
 import type { BandStats, LayerDetail, RenderParams } from "../types/api";
 import { parseRescale } from "../utils/colormap";
@@ -43,7 +43,7 @@ function cogCopyText(detail: LayerDetail): string {
   return detail.processing_flags.is_zero_copy ? "не нужна" : "—";
 }
 
-export function MetadataPanel({ detail, params }: MetadataPanelProps) {
+export const MetadataPanel = memo(function MetadataPanel({ detail, params }: MetadataPanelProps) {
   const shownBand = params?.bidx?.[0];
   const [bandIndex, setBandIndex] = useState<number | null>(
     detail.bands_stats.find((s) => s.band_index === shownBand)?.band_index ??
@@ -161,7 +161,7 @@ export function MetadataPanel({ detail, params }: MetadataPanelProps) {
       )}
     </>
   );
-}
+});
 
 const WIDTH = 300;
 const HEIGHT = 90;

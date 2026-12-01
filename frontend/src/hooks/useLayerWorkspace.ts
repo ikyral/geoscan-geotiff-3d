@@ -14,7 +14,11 @@ import type {
   PresetsResponse,
   RenderParams,
 } from "../types/api";
-import { isTerrainCapable } from "../utils/demTerrainProvider";
+import {
+  GLOBAL_TERRAIN_ID,
+  hasValidElevationData,
+  isTerrainCapable,
+} from "../utils/terrainHelpers";
 import { PENDING_STATUSES } from "../utils/format";
 
 export const POLL_INTERVAL_MS = 1500;
@@ -66,6 +70,7 @@ export function useLayerWorkspace(mockMode: boolean) {
   const [viewState, setViewState] = useState<Record<string, LayerViewState>>({});
   const [renderParams, setRenderParams] = useState<Record<string, RenderParams>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [globalTerrain, setGlobalTerrain] = useState<boolean>(true);
   const [terrainLayerId, setTerrainLayerId] = useState<string | null>(null);
   const [terrainExaggeration, setTerrainExaggerationState] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
@@ -78,6 +83,7 @@ export function useLayerWorkspace(mockMode: boolean) {
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const summariesRef = useRef(summaries);
+  const detailsRef = useRef(details);
   const autoShowRef = useRef<Set<string>>(new Set());
   /** Layers whose render params came from a ready detail and may now hold user edits. */
   const seededRef = useRef<Set<string>>(new Set());
@@ -92,6 +98,7 @@ export function useLayerWorkspace(mockMode: boolean) {
 
   useEffect(() => {
     summariesRef.current = summaries;
+    detailsRef.current = details;
   });
 
   const pushToast = useCallback((text: string) => {
@@ -293,6 +300,7 @@ export function useLayerWorkspace(mockMode: boolean) {
     setViewState({});
     setRenderParams({});
     setSelectedId(null);
+    setGlobalTerrain(true);
     terrainLayerIdRef.current = null;
     setTerrainLayerId(null);
     setTerrainExaggerationState(1);
@@ -537,6 +545,13 @@ export function useLayerWorkspace(mockMode: boolean) {
   const setTerrainLayer = useCallback(
     (id: string | null, options?: { flyTo?: boolean }) => {
       if (!id) {
+        setGlobalTerrain(false);
+        terrainLayerIdRef.current = null;
+        setTerrainLayerId(null);
+        return;
+      }
+      if (id === GLOBAL_TERRAIN_ID) {
+        setGlobalTerrain(true);
         terrainLayerIdRef.current = null;
         setTerrainLayerId(null);
         return;
@@ -547,6 +562,17 @@ export function useLayerWorkspace(mockMode: boolean) {
         setTerrainLayerId(null);
         return;
       }
+      const cachedDetail = detailsRef.current[id];
+      if (cachedDetail && !hasValidElevationData(cachedDetail)) {
+        setGlobalTerrain(true);
+        terrainLayerIdRef.current = null;
+        setTerrainLayerId(null);
+        pushToast(
+          `В слое «${cachedDetail.name}» нет валидных высот — используется глобальный 3D-рельеф`,
+        );
+        return;
+      }
+      setGlobalTerrain(true);
       terrainLayerIdRef.current = id;
       setTerrainLayerId(id);
       const shouldFly = options?.flyTo !== false;
@@ -557,10 +583,19 @@ export function useLayerWorkspace(mockMode: boolean) {
           setTerrainLayerId(null);
           return;
         }
+        if (!hasValidElevationData(detail)) {
+          terrainLayerIdRef.current = null;
+          setTerrainLayerId(null);
+          pushToast(
+            `В слое «${detail.name}» нет валидных высот — используется глобальный 3D-рельеф`,
+          );
+          return;
+        }
+        patchView(id, { visible: true });
         if (shouldFly) requestFlyTo(detail, true);
       });
     },
-    [ensureDetail, requestFlyTo],
+    [ensureDetail, patchView, pushToast, requestFlyTo],
   );
 
   const setTerrainExaggeration = useCallback((value: number) => {
@@ -593,6 +628,7 @@ export function useLayerWorkspace(mockMode: boolean) {
     renderParams,
     selectedId,
     selectedDetail: selectedId ? (details[selectedId] ?? null) : null,
+    globalTerrain,
     terrainLayerId,
     terrainLayer,
     terrainCandidates,

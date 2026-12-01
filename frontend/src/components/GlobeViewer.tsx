@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   BoundingSphere,
   Cartesian2,
@@ -10,10 +10,12 @@ import {
   ImageryLayer,
   Math as CesiumMath,
   NeverTileDiscardPolicy,
-  OpenStreetMapImageryProvider,
   Rectangle,
+  RequestScheduler,
+  Resource,
   ScreenSpaceEventHandler,
   ScreenSpaceEventType,
+  ShadowMode,
   TextureMagnificationFilter,
   TextureMinificationFilter,
   UrlTemplateImageryProvider,
@@ -26,13 +28,22 @@ import { apiClient } from "../api/client";
 import type { LayerDetail, LayerSummary, PointQueryResponse, RenderParams } from "../types/api";
 import {
   computeDemElevationStats,
+  computeLayerCameraFraming,
   DEFAULT_TERRAIN_TILE_SIZE,
   DemTerrainProvider,
+  GLOBAL_TERRAIN_ID,
+  hasValidElevationData,
   isTerrainCapable,
+  LOCAL_DEM_NODATA_SENTINEL,
   splitLonIntervals,
 } from "../utils/demTerrainProvider";
 import { formatCoordinates, formatNumber, pluralTiles } from "../utils/format";
-import { renderMockTerrainTile, renderMockTile } from "../utils/mockTiles";
+import { TerrariumTileSource } from "../utils/globalTerrainSource";
+import {
+  createMockGlobalTerrainSource,
+  renderMockTerrainTile,
+  renderMockTile,
+} from "../utils/mockTiles";
 import { buildTerrainTileUrlTemplate, buildTileUrlTemplate } from "../utils/tileUrl";
 import styles from "./GlobeViewer.module.css";
 import ui from "./ui.module.css";
@@ -58,6 +69,7 @@ interface GlobeViewerProps {
   apiBaseUrl?: string;
   mockMode: boolean;
   colormaps: Record<string, string[]>;
+  globalTerrain?: boolean;
   terrainLayerId?: string | null;
   terrainLayer?: LayerDetail | null;
   terrainCandidates?: LayerSummary[];
@@ -66,7 +78,7 @@ interface GlobeViewerProps {
   onTerrainExaggerationChange?: (value: number) => void;
 }
 
-type BasemapId = "osm" | "carto-light" | "carto-dark";
+type BasemapId = "esri-satellite" | "osm" | "carto-light" | "carto-dark";
 
 /** Failed tile counts are pushed to React at most this often, not once per tile. */
 const TILE_ERROR_FLUSH_MS = 300;
@@ -76,16 +88,29 @@ const RETIRE_FALLBACK_MS = 4000;
 
 const OSM_CREDIT = "© участники OpenStreetMap";
 const CARTO_CREDIT = `${OSM_CREDIT} © CARTO`;
+const ESRI_CREDIT = "Esri, Maxar, Earthstar Geographics";
 
 const BASEMAPS: Array<{ id: BasemapId; label: string; create: () => ImageryProvider }> = [
+  {
+    id: "esri-satellite",
+    label: "Спутник (Esri)",
+    create: () =>
+      new UrlTemplateImageryProvider({
+        url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        maximumLevel: 19,
+        credit: ESRI_CREDIT,
+        hasAlphaChannel: false,
+      }),
+  },
   {
     id: "osm",
     label: "OpenStreetMap",
     create: () =>
-      new OpenStreetMapImageryProvider({
-        url: "https://tile.openstreetmap.org/",
+      new UrlTemplateImageryProvider({
+        url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
         maximumLevel: 19,
         credit: OSM_CREDIT,
+        hasAlphaChannel: false,
       }),
   },
   {
@@ -97,6 +122,7 @@ const BASEMAPS: Array<{ id: BasemapId; label: string; create: () => ImageryProvi
         subdomains: ["a", "b", "c", "d"],
         maximumLevel: 19,
         credit: CARTO_CREDIT,
+        hasAlphaChannel: false,
       }),
   },
   {
@@ -108,6 +134,7 @@ const BASEMAPS: Array<{ id: BasemapId; label: string; create: () => ImageryProvi
         subdomains: ["a", "b", "c", "d"],
         maximumLevel: 19,
         credit: CARTO_CREDIT,
+        hasAlphaChannel: false,
       }),
   },
 ];
@@ -119,6 +146,18 @@ interface HudState {
   loading: boolean;
   result: PointQueryResponse | null;
   error: string | null;
+}
+
+interface FlyClearanceGuard {
+  centerCarto: Cartographic;
+  rect: Rectangle;
+  range: number;
+  headingRad: number;
+  pitchRad: number;
+  appliedSurfaceHeight: number;
+  minClearanceM: number;
+  flightFinished: boolean;
+  active: boolean;
 }
 
 function containsPoint(layer: LayerDetail, lon: number, lat: number): boolean {
@@ -154,8 +193,15 @@ function createLayerProvider(
   colormapsRef: { current: Record<string, string[]> },
 ): UrlTemplateImageryProvider {
   const [west, south, east, north] = layer.bounds_wgs84 ?? [-180, -90, 180, 90];
+  const url =
+    !mockMode && layer.raster_kind !== "categorical"
+      ? new Resource({
+          url: tileUrl,
+          headers: { Accept: "image/webp,image/png,*/*" },
+        })
+      : tileUrl;
   const provider = new UrlTemplateImageryProvider({
-    url: tileUrl,
+    url,
     rectangle: Rectangle.fromDegrees(west, south, east, north),
     minimumLevel: Math.max(0, layer.min_zoom - 2),
     maximumLevel: Math.min(24, layer.max_zoom),
@@ -180,12 +226,13 @@ function createLayerProvider(
   return provider;
 }
 
-export function GlobeViewer({
+export const GlobeViewer = memo(function GlobeViewer({
   layers,
   flyTarget,
   apiBaseUrl = "",
   mockMode,
   colormaps,
+  globalTerrain = false,
   terrainLayerId,
   terrainLayer = null,
   terrainCandidates = [],
@@ -199,14 +246,21 @@ export function GlobeViewer({
   const imageryMapRef = useRef<Map<string, { imagery: ImageryLayer; key: string }>>(new Map());
   const layersRef = useRef(layers);
   const colormapsRef = useRef(colormaps);
+  const globalTerrainRef = useRef(globalTerrain);
   const terrainLayerRef = useRef(terrainLayer);
   const terrainExaggerationRef = useRef(terrainExaggeration);
+  const terrariumSourceRef = useRef<TerrariumTileSource | null>(null);
+  const terrainProviderRef = useRef<DemTerrainProvider | null>(null);
+  const activeFlyGuardRef = useRef<FlyClearanceGuard | null>(null);
+  const terrainLiftPendingRef = useRef(false);
+  const tileReadyRafRef = useRef<number | null>(null);
+  const flySeqRef = useRef(0);
   const querySeqRef = useRef(0);
   const pointAbortRef = useRef<AbortController | null>(null);
   /** Old imagery kept under its replacement so a style change does not blank the layer. */
   const retiringRef = useRef<Array<{ imagery: ImageryLayer; replacement: ImageryLayer }>>([]);
   const retireTimerRef = useRef<number | null>(null);
-  const [basemap, setBasemap] = useState<BasemapId>("osm");
+  const [basemap, setBasemap] = useState<BasemapId>("esri-satellite");
   const [isOblique, setIsOblique] = useState(false);
   const [hud, setHud] = useState<HudState | null>(null);
   // A boolean, not the queue length: React then skips the per-frame updates while tiles load.
@@ -233,6 +287,7 @@ export function GlobeViewer({
   useEffect(() => {
     layersRef.current = layers;
     colormapsRef.current = colormaps;
+    globalTerrainRef.current = globalTerrain;
     terrainLayerRef.current = terrainLayer;
     terrainExaggerationRef.current = terrainExaggeration;
   });
@@ -245,6 +300,75 @@ export function GlobeViewer({
     if (!viewer || viewer.isDestroyed() || retiring.length === 0) return;
     for (const { imagery } of retiring) viewer.imageryLayers.remove(imagery, true);
     viewer.scene.requestRender();
+  }, []);
+
+  const ensureTerrainClearance = useCallback(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) return;
+    const exaggeration = terrainExaggerationRef.current;
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const guard = activeFlyGuardRef.current;
+
+    if (guard?.active && guard.flightFinished) {
+      const actualGroundH = viewer.scene.globe.getHeight(guard.centerCarto);
+      if (
+        actualGroundH !== undefined &&
+        Number.isFinite(actualGroundH) &&
+        Math.abs(actualGroundH) > 1
+      ) {
+        const targetSurfaceH = actualGroundH * exaggeration;
+        const camCarto = viewer.camera.positionCartographic;
+        const camGroundH = viewer.scene.globe.getHeight(camCarto);
+        const camTooClose =
+          camGroundH !== undefined &&
+          Number.isFinite(camGroundH) &&
+          Math.abs(camGroundH) > 1 &&
+          camCarto.height < camGroundH * exaggeration + guard.minClearanceM * 0.6;
+
+        if (targetSurfaceH > guard.appliedSurfaceHeight + 80 || camTooClose) {
+          guard.active = false;
+          terrainLiftPendingRef.current = false;
+          const sphere = BoundingSphere.fromRectangle3D(
+            guard.rect,
+            viewer.scene.globe.ellipsoid,
+            targetSurfaceH,
+          );
+          viewer.camera.flyToBoundingSphere(sphere, {
+            offset: new HeadingPitchRange(guard.headingRad, guard.pitchRad, guard.range),
+            duration: reduceMotion ? 0 : 0.45,
+          });
+          viewer.scene.requestRender();
+          return;
+        }
+        guard.active = false;
+      }
+    }
+
+    if (terrainLiftPendingRef.current && (globalTerrainRef.current || terrainLayerRef.current)) {
+      const camCarto = viewer.camera.positionCartographic;
+      const camGroundH = viewer.scene.globe.getHeight(camCarto);
+      if (camGroundH !== undefined && Number.isFinite(camGroundH) && Math.abs(camGroundH) > 1) {
+        terrainLiftPendingRef.current = false;
+        const scaledGround = camGroundH * exaggeration;
+        if (camCarto.height < scaledGround + 300) {
+          viewer.camera.flyTo({
+            destination: Cartesian3.fromRadians(
+              camCarto.longitude,
+              camCarto.latitude,
+              scaledGround + 600,
+              viewer.scene.globe.ellipsoid,
+            ),
+            orientation: {
+              heading: viewer.camera.heading,
+              pitch: viewer.camera.pitch,
+              roll: viewer.camera.roll,
+            },
+            duration: reduceMotion ? 0 : 0.45,
+          });
+          viewer.scene.requestRender();
+        }
+      }
+    }
   }, []);
 
   const handleClickRef = useRef<(position: Cartesian2) => void>(() => undefined);
@@ -307,6 +431,23 @@ export function GlobeViewer({
   };
 
   useEffect(() => {
+    const setHostLimit = (urlOrOrigin: string) => {
+      try {
+        const parsed = new URL(urlOrOrigin, window.location.href);
+        const port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+        RequestScheduler.requestsByServer[parsed.host] = 6;
+        RequestScheduler.requestsByServer[`${parsed.hostname}:${port}`] = 6;
+      } catch {
+        // Ignore malformed custom base URLs
+      }
+    };
+    setHostLimit(window.location.href);
+    if (apiBaseUrl) {
+      setHostLimit(apiBaseUrl);
+    }
+  }, [apiBaseUrl]);
+
+  useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
     unmountedRef.current = false;
@@ -330,10 +471,18 @@ export function GlobeViewer({
       maximumRenderTimeChange: Infinity,
       // A raster viewer does not need the star box (6 extra textures) or 4x MSAA buffers.
       skyBox: false,
+      skyAtmosphere: false,
+      orderIndependentTranslucency: false,
+      terrainShadows: ShadowMode.DISABLED,
       msaaSamples: 1,
     });
     viewerRef.current = viewer;
     viewer.scene.backgroundColor = Color.fromCssColorString("#0d1210");
+    viewer.scene.globe.showGroundAtmosphere = false;
+    viewer.scene.globe.maximumScreenSpaceError = 2.0;
+    viewer.scene.globe.tileCacheSize = 256;
+    viewer.scene.globe.preloadAncestors = true;
+    viewer.scene.globe.loadingDescendantLimit = 20;
     const removeProgressListener = viewer.scene.globe.tileLoadProgressEvent.addEventListener(
       (queued: number) => {
         setTilesLoading(queued > 0);
@@ -353,6 +502,15 @@ export function GlobeViewer({
       (click: ScreenSpaceEventHandler.PositionedEvent) => handleClickRef.current(click.position),
       ScreenSpaceEventType.LEFT_CLICK,
     );
+    const cancelCameraGuard = () => {
+      activeFlyGuardRef.current = null;
+      terrainLiftPendingRef.current = false;
+    };
+    handler.setInputAction(cancelCameraGuard, ScreenSpaceEventType.LEFT_DOWN);
+    handler.setInputAction(cancelCameraGuard, ScreenSpaceEventType.RIGHT_DOWN);
+    handler.setInputAction(cancelCameraGuard, ScreenSpaceEventType.MIDDLE_DOWN);
+    handler.setInputAction(cancelCameraGuard, ScreenSpaceEventType.WHEEL);
+    handler.setInputAction(cancelCameraGuard, ScreenSpaceEventType.PINCH_START);
 
     const registry = imageryMapRef.current;
     return () => {
@@ -363,12 +521,17 @@ export function GlobeViewer({
       tileErrorTimerRef.current = null;
       if (retireTimerRef.current !== null) window.clearTimeout(retireTimerRef.current);
       retireTimerRef.current = null;
+      if (tileReadyRafRef.current !== null) window.cancelAnimationFrame(tileReadyRafRef.current);
+      tileReadyRafRef.current = null;
       retiringRef.current = [];
       removeCameraListener();
       removeProgressListener();
       handler.destroy();
       registry.clear();
       basemapLayerRef.current = null;
+      terrariumSourceRef.current?.clear();
+      terrariumSourceRef.current = null;
+      terrainProviderRef.current = null;
       if (!viewer.isDestroyed()) viewer.destroy();
       viewerRef.current = null;
     };
@@ -409,6 +572,7 @@ export function GlobeViewer({
     if (!viewer || viewer.isDestroyed()) return;
     const collection = viewer.imageryLayers;
     const registry = imageryMapRef.current;
+    let changed = false;
 
     const renderable = layers.filter(
       (entry) => entry.layer.status === "ready" && entry.layer.bounds_wgs84,
@@ -420,6 +584,7 @@ export function GlobeViewer({
         collection.remove(entry.imagery, true);
         registry.delete(id);
         setTileErrorCountRef.current(id, null);
+        changed = true;
       }
     }
 
@@ -430,8 +595,14 @@ export function GlobeViewer({
       const current = registry.get(layer.id);
 
       if (current && current.key === key) {
-        current.imagery.show = visible;
-        current.imagery.alpha = opacity;
+        if (current.imagery.show !== visible) {
+          current.imagery.show = visible;
+          changed = true;
+        }
+        if (current.imagery.alpha !== opacity) {
+          current.imagery.alpha = opacity;
+          changed = true;
+        }
         continue;
       }
       // Hidden layers are created lazily on first show, so they do not request tiles.
@@ -451,6 +622,7 @@ export function GlobeViewer({
       );
       collection.add(imagery);
       registry.set(layer.id, { imagery, key });
+      changed = true;
       if (current) {
         if (visible) {
           // A slider drag replaces the layer again before the last one loaded. Keep only the
@@ -488,6 +660,7 @@ export function GlobeViewer({
       const owner = [...registry.values()].find((entry) => entry.imagery === replacement);
       if (owner && owner.imagery.show) return true;
       collection.remove(imagery, true);
+      changed = true;
       return false;
     });
 
@@ -503,23 +676,27 @@ export function GlobeViewer({
       while (index > target) {
         collection.lower(imagery);
         index -= 1;
+        changed = true;
       }
       while (index < target) {
         collection.raise(imagery);
         index += 1;
+        changed = true;
       }
     });
     // Each retiring layer sits right under its replacement, so it never covers other layers.
     for (const { imagery, replacement } of retiringRef.current) {
       while (collection.indexOf(imagery) > collection.indexOf(replacement)) {
         collection.lower(imagery);
+        changed = true;
       }
       while (collection.indexOf(imagery) < collection.indexOf(replacement) - 1) {
         collection.raise(imagery);
+        changed = true;
       }
     }
     // Opacity, visibility and order changes do not trigger a frame by themselves.
-    viewer.scene.requestRender();
+    if (changed) viewer.scene.requestRender();
   }, [layers, apiBaseUrl, mockMode, colormapsVersion, flushRetiring]);
 
   const terrainId = terrainLayer?.id ?? null;
@@ -532,54 +709,90 @@ export function GlobeViewer({
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
+    if (!globalTerrain || mockMode) {
+      terrariumSourceRef.current?.clear();
+    }
     const activeTerrain = terrainLayerRef.current;
+    const hasLocalTerrain = Boolean(
+      activeTerrain && terrainStatus === "ready" && activeTerrain.bounds_wgs84,
+    );
 
-    if (activeTerrain && terrainStatus === "ready" && activeTerrain.bounds_wgs84) {
-      const urlTemplate = buildTerrainTileUrlTemplate(
-        activeTerrain.id,
-        {
-          size: DEFAULT_TERRAIN_TILE_SIZE,
-          resampling: "bilinear",
-          nodata: terrainNodata,
-          fill: 0,
-        },
-        apiBaseUrl,
-      );
+    if (globalTerrain || hasLocalTerrain) {
+      const globalSource = globalTerrain
+        ? mockMode
+          ? createMockGlobalTerrainSource()
+          : (terrariumSourceRef.current ??= new TerrariumTileSource())
+        : null;
+      const fillValue = globalTerrain ? LOCAL_DEM_NODATA_SENTINEL : 0;
+      const urlTemplate =
+        hasLocalTerrain && activeTerrain
+          ? buildTerrainTileUrlTemplate(
+              activeTerrain.id,
+              {
+                size: DEFAULT_TERRAIN_TILE_SIZE,
+                resampling: "bilinear",
+                nodata: terrainNodata,
+                fill: fillValue,
+              },
+              apiBaseUrl,
+            )
+          : undefined;
       const provider = new DemTerrainProvider({
-        layer: activeTerrain,
+        layer: hasLocalTerrain ? activeTerrain : null,
         urlTemplate,
+        globalSource,
         size: DEFAULT_TERRAIN_TILE_SIZE,
-        mockTileGenerator: mockMode
-          ? (rect, size) => renderMockTerrainTile(rect, activeTerrain, size)
-          : undefined,
+        mockTileGenerator:
+          mockMode && hasLocalTerrain && activeTerrain
+            ? (rect, size) => renderMockTerrainTile(rect, activeTerrain, size, fillValue)
+            : undefined,
+        onTileReady: () => {
+          if (viewer.isDestroyed() || tileReadyRafRef.current !== null) return;
+          tileReadyRafRef.current = window.requestAnimationFrame(() => {
+            tileReadyRafRef.current = null;
+            if (viewer.isDestroyed()) return;
+            viewer.scene.requestRender();
+            ensureTerrainClearance();
+          });
+        },
       });
-      const errorKey = `terrain:${activeTerrain.id}`;
-      setTileErrorCountRef.current(errorKey, null);
-      let failed = 0;
-      const removeListener = provider.errorEvent.addEventListener(() => {
-        failed += 1;
-        setTileErrorCountRef.current(errorKey, failed);
-      });
+      terrainProviderRef.current = provider;
+
+      let removeListener: (() => void) | undefined;
+      const errorKey = hasLocalTerrain && activeTerrain ? `terrain:${activeTerrain.id}` : null;
+      if (errorKey) {
+        setTileErrorCountRef.current(errorKey, null);
+        let failed = 0;
+        removeListener = provider.errorEvent.addEventListener(() => {
+          failed += 1;
+          setTileErrorCountRef.current(errorKey, failed);
+        });
+      }
 
       viewer.terrainProvider = provider;
       viewer.scene.globe.depthTestAgainstTerrain = true;
       viewer.scene.globe.showSkirts = true;
+      terrainLiftPendingRef.current = true;
+      ensureTerrainClearance();
       viewer.scene.requestRender();
 
       return () => {
-        removeListener();
-        if (!unmountedRef.current) {
+        removeListener?.();
+        if (errorKey && !unmountedRef.current) {
           setTileErrorCountRef.current(errorKey, null);
         }
       };
     }
 
+    terrainProviderRef.current = null;
+    terrainLiftPendingRef.current = false;
     if (!(viewer.terrainProvider instanceof EllipsoidTerrainProvider)) {
       viewer.terrainProvider = new EllipsoidTerrainProvider();
     }
     viewer.scene.globe.depthTestAgainstTerrain = false;
     viewer.scene.requestRender();
   }, [
+    globalTerrain,
     terrainId,
     terrainStatus,
     terrainBoundsKey,
@@ -588,64 +801,135 @@ export function GlobeViewer({
     terrainNodata,
     apiBaseUrl,
     mockMode,
+    ensureTerrainClearance,
   ]);
 
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
-    viewer.scene.verticalExaggeration = terrainLayer ? terrainExaggeration : 1.0;
+    viewer.scene.verticalExaggeration = globalTerrain || terrainLayer ? terrainExaggeration : 1.0;
     viewer.scene.verticalExaggerationRelativeHeight = 0.0;
     viewer.scene.requestRender();
-  }, [terrainLayer, terrainExaggeration]);
+  }, [globalTerrain, terrainLayer, terrainExaggeration]);
 
   useEffect(() => {
     const viewer = viewerRef.current;
     const bounds = flyTarget?.layer.bounds_wgs84;
     if (!viewer || viewer.isDestroyed() || !bounds) return;
+    const flySeq = ++flySeqRef.current;
+    activeFlyGuardRef.current = null;
+    terrainLiftPendingRef.current = false;
     const [west, south, east, north] = bounds;
     const rect = Rectangle.fromDegrees(west, south, east, north);
+    const centerCarto = Rectangle.center(rect);
     const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const duration = reduceMotion ? 0 : 1.2;
     const activeTerrain = terrainLayerRef.current;
     const exaggeration = terrainExaggerationRef.current;
+    const isGlobalActive = globalTerrainRef.current;
     const overlapsActiveTerrain = Boolean(
       activeTerrain &&
       (activeTerrain.id === flyTarget.layer.id ||
         (activeTerrain.bounds_wgs84 && boundsOverlap(activeTerrain.bounds_wgs84, bounds))),
     );
+    const baseSphere = BoundingSphere.fromRectangle3D(rect, viewer.scene.globe.ellipsoid, 0);
+    const framing = computeLayerCameraFraming(
+      flyTarget.layer,
+      baseSphere.radius,
+      Boolean(flyTarget.oblique || overlapsActiveTerrain),
+    );
 
-    if (flyTarget.oblique || overlapsActiveTerrain) {
-      let surfaceHeight = 0;
-      if (activeTerrain && overlapsActiveTerrain) {
-        surfaceHeight = computeDemElevationStats(activeTerrain).mean * exaggeration;
-      } else if (!activeTerrain && flyTarget.oblique && isTerrainCapable(flyTarget.layer)) {
-        surfaceHeight = computeDemElevationStats(flyTarget.layer).mean * exaggeration;
-      }
+    if (flyTarget.oblique || overlapsActiveTerrain || isGlobalActive) {
+      void (async () => {
+        let surfaceHeight = 0;
+        if (activeTerrain && overlapsActiveTerrain && hasValidElevationData(activeTerrain)) {
+          surfaceHeight = computeDemElevationStats(activeTerrain).mean * exaggeration;
+        } else if (
+          !activeTerrain &&
+          flyTarget.oblique &&
+          isTerrainCapable(flyTarget.layer) &&
+          hasValidElevationData(flyTarget.layer)
+        ) {
+          surfaceHeight = computeDemElevationStats(flyTarget.layer).mean * exaggeration;
+        } else if (isGlobalActive) {
+          const globeHeight = viewer.scene.globe.getHeight(centerCarto);
+          if (globeHeight !== undefined && Number.isFinite(globeHeight)) {
+            surfaceHeight = globeHeight * exaggeration;
+          } else if (terrainProviderRef.current) {
+            let timeoutId: number | undefined;
+            const sampled = await Promise.race([
+              terrainProviderRef.current.sampleElevation(
+                CesiumMath.toDegrees(centerCarto.longitude),
+                CesiumMath.toDegrees(centerCarto.latitude),
+              ),
+              new Promise<null>((resolve) => {
+                timeoutId = window.setTimeout(() => resolve(null), 700);
+              }),
+            ]);
+            if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+            if (flySeq !== flySeqRef.current || viewer.isDestroyed()) return;
+            if (typeof sampled === "number" && Number.isFinite(sampled)) {
+              surfaceHeight = sampled * exaggeration;
+            }
+          }
+        }
 
-      const sphere = BoundingSphere.fromRectangle3D(
-        rect,
-        viewer.scene.globe.ellipsoid,
-        surfaceHeight,
-      );
-      viewer.camera.flyToBoundingSphere(sphere, {
-        offset: new HeadingPitchRange(
-          CesiumMath.toRadians(25),
-          CesiumMath.toRadians(-32),
-          Math.max(sphere.radius * 2.4, 300),
-        ),
-        duration,
-      });
-      if (flyTarget.oblique) setIsOblique(true);
-      viewer.scene.requestRender();
+        if (flySeq !== flySeqRef.current || viewer.isDestroyed()) return;
+
+        const headingRad = CesiumMath.toRadians(25);
+        const pitchRad = CesiumMath.toRadians(framing.pitchDeg);
+        const guard: FlyClearanceGuard | null = isGlobalActive
+          ? {
+              centerCarto,
+              rect,
+              range: framing.range,
+              headingRad,
+              pitchRad,
+              appliedSurfaceHeight: surfaceHeight,
+              minClearanceM: framing.minClearanceM,
+              flightFinished: false,
+              active: true,
+            }
+          : null;
+        activeFlyGuardRef.current = guard;
+
+        const sphere = BoundingSphere.fromRectangle3D(
+          rect,
+          viewer.scene.globe.ellipsoid,
+          surfaceHeight,
+        );
+        viewer.camera.flyToBoundingSphere(sphere, {
+          offset: new HeadingPitchRange(headingRad, pitchRad, framing.range),
+          duration,
+          complete: () => {
+            if (guard) guard.flightFinished = true;
+            if (flySeq === flySeqRef.current) ensureTerrainClearance();
+          },
+        });
+        setIsOblique(true);
+        viewer.scene.requestRender();
+      })();
       return;
     }
 
-    viewer.camera.flyTo({
-      destination: rect,
-      duration,
-    });
+    if (
+      !framing.hasValidPixels ||
+      framing.isNarrowStrip ||
+      framing.range > baseSphere.radius * 2.6
+    ) {
+      viewer.camera.flyToBoundingSphere(baseSphere, {
+        offset: new HeadingPitchRange(0, CesiumMath.toRadians(-89.5), framing.range),
+        duration,
+      });
+    } else {
+      viewer.camera.flyTo({
+        destination: rect,
+        duration,
+      });
+    }
+    setIsOblique(false);
     viewer.scene.requestRender();
-  }, [flyTarget]);
+  }, [flyTarget, ensureTerrainClearance]);
 
   const toggleCameraTilt = useCallback(() => {
     const viewer = viewerRef.current;
@@ -660,13 +944,21 @@ export function GlobeViewer({
     let range = 0;
     if (targetCenter) {
       range = Cartesian3.distance(viewer.camera.positionWC, targetCenter);
-    } else if (terrainLayer?.bounds_wgs84) {
-      const [west, south, east, north] = terrainLayer.bounds_wgs84;
-      const rect = Rectangle.fromDegrees(west, south, east, north);
-      const elev = computeDemElevationStats(terrainLayer).mean * terrainExaggeration;
-      const sphere = BoundingSphere.fromRectangle3D(rect, viewer.scene.globe.ellipsoid, elev);
-      targetCenter = sphere.center;
-      range = Math.max(sphere.radius * 2.4, 300);
+    } else {
+      const fallbackLayer = terrainLayer?.bounds_wgs84
+        ? terrainLayer
+        : layersRef.current.find((entry) => entry.visible && entry.layer.bounds_wgs84)?.layer;
+      if (fallbackLayer?.bounds_wgs84) {
+        const [west, south, east, north] = fallbackLayer.bounds_wgs84;
+        const rect = Rectangle.fromDegrees(west, south, east, north);
+        const elev =
+          terrainLayer?.id === fallbackLayer.id && hasValidElevationData(fallbackLayer)
+            ? computeDemElevationStats(fallbackLayer).mean * terrainExaggeration
+            : 0;
+        const sphere = BoundingSphere.fromRectangle3D(rect, viewer.scene.globe.ellipsoid, elev);
+        targetCenter = sphere.center;
+        range = computeLayerCameraFraming(fallbackLayer, sphere.radius, true).range;
+      }
     }
     if (!targetCenter) return;
 
@@ -676,13 +968,18 @@ export function GlobeViewer({
       offset: new HeadingPitchRange(
         nextOblique ? CesiumMath.toRadians(25) : 0,
         nextOblique ? CesiumMath.toRadians(-32) : CesiumMath.toRadians(-89.5),
-        Math.max(range, 300),
+        Math.max(range, 500),
       ),
       duration: reduceMotion ? 0 : 0.6,
     });
     setIsOblique(nextOblique);
     viewer.scene.requestRender();
   }, [isOblique, terrainLayer, terrainExaggeration]);
+
+  const isTerrainEnabled = globalTerrain || Boolean(terrainLayer);
+  const showTerrainBar = Boolean(
+    onSelectTerrain || terrainCandidates.length > 0 || terrainLayer || globalTerrain,
+  );
 
   return (
     <div className={styles.root}>
@@ -704,24 +1001,31 @@ export function GlobeViewer({
           </select>
         </label>
 
-        {(terrainCandidates.length > 0 || terrainLayer) && (
+        {showTerrainBar && (
           <div className={styles.terrainBar}>
             <label className={styles.terrainField}>
               <span className={ui.hint}>3D-рельеф</span>
               <select
                 className={ui.select}
-                value={terrainLayerId ?? terrainLayer?.id ?? ""}
+                value={
+                  terrainLayerId ?? terrainLayer?.id ?? (globalTerrain ? GLOBAL_TERRAIN_ID : "")
+                }
                 onChange={(e) => onSelectTerrain?.(e.target.value || null)}
               >
                 <option value="">Плоский глобус</option>
-                {terrainCandidates.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
+                <option value={GLOBAL_TERRAIN_ID}>Глобальный (весь мир)</option>
+                {terrainCandidates.length > 0 && (
+                  <optgroup label="Локальный DEM поверх мирового">
+                    {terrainCandidates.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </label>
-            {terrainLayer && (
+            {isTerrainEnabled && (
               <>
                 <label className={styles.terrainField}>
                   <span className={ui.hint}>Высоты</span>
@@ -790,7 +1094,7 @@ export function GlobeViewer({
       {hud && <PointHud hud={hud} onClose={closeHud} />}
     </div>
   );
-}
+});
 
 /** `b3` from the API becomes "Канал 3". */
 function bandName(key: string): string {
