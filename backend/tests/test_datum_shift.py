@@ -206,3 +206,20 @@ def test_terrain_tile_follows_the_default_pulkovo_shift(tmp_path: Path) -> None:
     assert has_data
     heights = np.frombuffer(payload, dtype="<f4")
     assert float(heights.max()) == pytest.approx(812.5)
+
+
+def test_shift_meters_counts_from_no_shift_when_proj_knows_the_datum() -> None:
+    """A custom CRS naming 'Pulkovo 1942' made PROJ shift the reference point too: 0 m was shown."""
+    from app.services.datum import resolve_datum as _resolve
+
+    wkt = (
+        'PROJCS["MSK test",GEOGCS["Pulkovo 1942",DATUM["Pulkovo_1942",'
+        'SPHEROID["Krassowsky 1940",6378245,298.3]],PRIMEM["Greenwich",0],'
+        'UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],'
+        'PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",30.5],'
+        'PARAMETER["scale_factor",1],PARAMETER["false_easting",1300000],'
+        'PARAMETER["false_northing",-6200000],UNIT["metre",1]]'
+    )
+    result = _resolve(wkt, is_custom_crs=True, center=(1300128.0, 449872.0))
+    assert result.shift is not None and result.shift.source == "default"
+    assert result.shift.shift_meters is not None and 100.0 < result.shift.shift_meters < 160.0

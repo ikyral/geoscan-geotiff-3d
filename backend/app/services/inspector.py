@@ -428,6 +428,11 @@ def inspect_geotiff_header(
     with rasterio.open(path) as src:
         crs = src.crs
         if crs is None:
+            if src.gcps[0]:
+                raise ValueError(
+                    "Привязка только по наземным точкам (GCP) не поддерживается. Сначала "
+                    "перепроецируйте файл, например: gdalwarp -t_srs EPSG:4326 in.tif out.tif"
+                )
             raise ValueError("GeoTIFF is missing a coordinate reference system (CRS).")
 
         band_count = int(src.count)
