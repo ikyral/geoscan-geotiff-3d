@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 
 import type { ComplexityTier, LayerSummary } from "../types/api";
 import {
@@ -18,6 +18,7 @@ interface LayerCatalogProps {
   layers: LayerSummary[];
   viewState: Record<string, LayerViewState>;
   selectedId: string | null;
+  terrainLayerId?: string | null;
   rescanning?: boolean;
   /** The first list has not arrived yet. */
   loading?: boolean;
@@ -63,10 +64,11 @@ function TierGauge({ tier }: { tier: ComplexityTier }) {
   );
 }
 
-export function LayerCatalog({
+export const LayerCatalog = memo(function LayerCatalog({
   layers,
   viewState,
   selectedId,
+  terrainLayerId = null,
   rescanning = false,
   loading = false,
   offline = false,
@@ -83,6 +85,7 @@ export function LayerCatalog({
 }: LayerCatalogProps) {
   const [query, setQuery] = useState("");
   const [tier, setTier] = useState<TierFilter>("all");
+  const filterActive = query.trim().length > 0 || tier !== "all";
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -219,6 +222,11 @@ export function LayerCatalog({
                 >
                   {layer.name}
                 </button>
+                {layer.id === terrainLayerId && (
+                  <span className={styles.terrainBadge} title="Активная 3D-поверхность рельефа">
+                    3D
+                  </span>
+                )}
               </div>
 
               <div className={styles.meta}>
@@ -282,9 +290,13 @@ export function LayerCatalog({
                     <button
                       type="button"
                       className={ui.iconBtn}
-                      title="Поднять над другими слоями"
+                      title={
+                        filterActive
+                          ? "Сбросьте фильтр, чтобы менять порядок слоёв"
+                          : "Поднять над другими слоями"
+                      }
                       aria-label={`Поднять слой ${layer.name}`}
-                      disabled={position <= 0}
+                      disabled={filterActive || position <= 0}
                       onClick={() => onMove(layer.id, "up")}
                     >
                       ↑
@@ -292,9 +304,13 @@ export function LayerCatalog({
                     <button
                       type="button"
                       className={ui.iconBtn}
-                      title="Опустить под другие слои"
+                      title={
+                        filterActive
+                          ? "Сбросьте фильтр, чтобы менять порядок слоёв"
+                          : "Опустить под другие слои"
+                      }
                       aria-label={`Опустить слой ${layer.name}`}
-                      disabled={position >= layers.length - 1}
+                      disabled={filterActive || position >= layers.length - 1}
                       onClick={() => onMove(layer.id, "down")}
                     >
                       ↓
@@ -311,4 +327,4 @@ export function LayerCatalog({
       </ul>
     </>
   );
-}
+});

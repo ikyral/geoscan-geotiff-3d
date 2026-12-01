@@ -199,4 +199,69 @@ describe("StyleControls", () => {
       "315°",
     );
   });
+
+  it("shows 3D terrain toggle for sub_kind elevation and disables it without bounds_wgs84", () => {
+    const base = layerOf("single_band_continuous");
+    const elevReady: LayerDetail = { ...base, sub_kind: "elevation" };
+    const { rerender } = render(
+      <StyleControls
+        detail={elevReady}
+        params={elevReady.default_render_params}
+        colormaps={MOCK_PRESETS.colormaps}
+        expressionPresets={MOCK_PRESETS.expressions}
+        onChange={vi.fn()}
+        onToggleTerrain={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("switch", { name: "Поднять как 3D-рельеф" })).toBeEnabled();
+
+    const noBounds: LayerDetail = { ...elevReady, bounds_wgs84: null };
+    rerender(
+      <StyleControls
+        detail={noBounds}
+        params={noBounds.default_render_params}
+        colormaps={MOCK_PRESETS.colormaps}
+        expressionPresets={MOCK_PRESETS.expressions}
+        onChange={vi.fn()}
+        onToggleTerrain={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("switch", { name: "Поднять как 3D-рельеф" })).toBeDisabled();
+    expect(screen.getByText("Нет геопривязки WGS84 для 3D-рельефа")).toBeInTheDocument();
+  });
+
+  it("clears invalid range text on Сбросить and restores lo === 0 from blank on Авто", () => {
+    const detail = layerOf("dem_elevation");
+    detail.bands_stats[0] = { ...detail.bands_stats[0], p2: 0, p98: 100 };
+    detail.default_render_params = { ...detail.default_render_params, rescale: "0,100" };
+    const onChange = vi.fn();
+    render(
+      <StyleControls
+        detail={detail}
+        params={detail.default_render_params}
+        colormaps={MOCK_PRESETS.colormaps}
+        expressionPresets={MOCK_PRESETS.expressions}
+        onChange={onChange}
+        debounceMs={10}
+      />,
+    );
+
+    const loInput = screen.getByLabelText(/^От/);
+    fireEvent.change(loInput, { target: { value: "500" } });
+    expect(screen.getByText("Значение «от» должно быть меньше «до»")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
+    expect(loInput).toHaveValue(0);
+    expect(screen.queryByText("Значение «от» должно быть меньше «до»")).not.toBeInTheDocument();
+
+    fireEvent.change(loInput, { target: { value: "" } });
+    expect(loInput).toHaveValue(null);
+    expect(screen.getByText("Заполните оба поля")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Авто" }));
+    expect(loInput).toHaveValue(0);
+    expect(screen.queryByText("Заполните оба поля")).not.toBeInTheDocument();
+  });
 });

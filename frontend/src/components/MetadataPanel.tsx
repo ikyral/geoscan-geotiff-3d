@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 
 import type { BandStats, LayerDetail, RenderParams } from "../types/api";
 import { parseRescale } from "../utils/colormap";
@@ -43,7 +43,7 @@ function cogCopyText(detail: LayerDetail): string {
   return detail.processing_flags.is_zero_copy ? "не нужна" : "—";
 }
 
-export function MetadataPanel({ detail, params }: MetadataPanelProps) {
+export const MetadataPanel = memo(function MetadataPanel({ detail, params }: MetadataPanelProps) {
   const shownBand = params?.bidx?.[0];
   const [bandIndex, setBandIndex] = useState<number | null>(
     detail.bands_stats.find((s) => s.band_index === shownBand)?.band_index ??
@@ -161,7 +161,7 @@ export function MetadataPanel({ detail, params }: MetadataPanelProps) {
       )}
     </>
   );
-}
+});
 
 const WIDTH = 300;
 const HEIGHT = 90;
@@ -216,10 +216,12 @@ function Histogram({ stat, stretched }: { stat: BandStats; stretched: [number, n
       <line className={styles.baseline} x1={0} x2={WIDTH} y1={HEIGHT} y2={HEIGHT} />
       {markers.map(([label, value], i) => {
         const mx = Math.min(WIDTH - 1, Math.max(1, x(value)));
+        const anchor = mx < 36 ? "start" : mx > WIDTH - 36 ? "end" : i === 0 ? "start" : "end";
+        const dx = anchor === "start" ? 4 : -4;
         return (
           <g key={label} className={styles.marker}>
             <line x1={mx} x2={mx} y1={0} y2={HEIGHT} />
-            <text x={mx} y={9} textAnchor={i === 0 ? "start" : "end"} dx={i === 0 ? 3 : -3}>
+            <text x={mx} y={9} textAnchor={anchor} dx={dx}>
               {label}
             </text>
           </g>

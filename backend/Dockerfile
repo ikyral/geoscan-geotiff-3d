@@ -4,9 +4,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
-    GDAL_CACHEMAX=512 \
-    GDAL_NUM_THREADS=ALL_CPUS \
-    VSI_CACHE=TRUE \
+    GDAL_CACHEMAX=256 \
+    GDAL_NUM_THREADS=1 \
+    VSI_CACHE=FALSE \
+    GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR \
+    GDAL_PAM_ENABLED=NO \
+    CPL_LOG=/dev/null \
     PATH="/app/.venv/bin:$PATH"
 
 RUN apt-get update \
@@ -28,4 +31,4 @@ USER appuser
 
 EXPOSE 8000
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--timeout-keep-alive", "65"]

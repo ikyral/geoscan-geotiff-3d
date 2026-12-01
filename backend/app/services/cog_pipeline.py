@@ -9,6 +9,7 @@ import os
 import threading
 import time
 import uuid
+import warnings
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -160,16 +161,22 @@ class CogPipeline:
                 max_dim = max(int(src.width), int(src.height))
             overview_level = max(0, int(math.floor(math.log2(max(max_dim, 1) / 256.0))))
 
-            output_profile = dict(cog_profiles.get("deflate"))  # type: ignore[no-untyped-call]
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    message=r"Non-standard compression schema: zstd.*",
+                    category=UserWarning,
+                )
+                output_profile = dict(cog_profiles.get("zstd"))  # type: ignore[no-untyped-call]
             output_profile["BIGTIFF"] = "IF_SAFER"
             output_profile["PREDICTOR"] = 3 if dtype in ("float32", "float64") else 2
-            output_profile["LEVEL"] = 1
+            output_profile["ZSTD_LEVEL"] = 1
             output_profile["blockxsize"] = 256
             output_profile["blockysize"] = 256
 
             overview_resampling: str = "nearest" if raster_kind == "categorical" else "average"
             gdal_threads = str(
-                max(1, (os.cpu_count() or 4) // max(self._settings.worker_concurrency, 1))
+                min(4, max(1, (os.cpu_count() or 4) // max(self._settings.worker_concurrency, 1)))
             )
 
             cog_translate(

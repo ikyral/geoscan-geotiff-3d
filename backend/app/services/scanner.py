@@ -54,7 +54,6 @@ def _cleanup_layer_cog_artifacts(
     if cog_path is not None:
         cog_path.unlink(missing_ok=True)
     (settings.cogs_dir / f"{layer_id}.tif").unlink(missing_ok=True)
-    (settings.cogs_dir / f"{layer_id}.tmp.tif").unlink(missing_ok=True)
 
 
 def scan_input_directory(

@@ -7,6 +7,7 @@ import {
   parseRescale,
   parseStops,
   sampleRgbStops,
+  writeRgbStops,
 } from "../utils/colormap";
 import { formatBytes, formatCoordinates, formatPercent, pluralTiles } from "../utils/format";
 import { buildQuickPresets, detectBandRoles, validateExpression } from "../utils/spectral";
@@ -44,6 +45,11 @@ describe("colormap utils", () => {
   it("interpolates gradient stops", () => {
     expect(sampleRgbStops(parseStops(["#000000", "#FFFFFF"]), 0.5)).toEqual([128, 128, 128]);
     expect(sampleRgbStops(parseStops(["#FF0000"]), 0.3)).toEqual([255, 0, 0]);
+
+    const buf = new Uint8ClampedArray(8);
+    writeRgbStops(parseStops(["#000000", "#FFFFFF"]), 0.5, buf, 0);
+    writeRgbStops(parseStops(["#FF0000"]), 0.3, buf, 4);
+    expect(Array.from(buf)).toEqual([128, 128, 128, 0, 255, 0, 0, 0]);
   });
 });
 
@@ -100,6 +106,7 @@ describe("spectral utils", () => {
     expect(validateExpression("b1(b2)", 6)).toMatch(/Пропущен оператор/);
     expect(validateExpression("b1*/b2", 6)).toMatch(/без левого операнда/);
     expect(validateExpression("b1+()", 6)).toMatch(/Пустые скобки/);
+    expect(validateExpression("b01+b2", 6)).toMatch(/Недопустимый символ/);
   });
 });
 

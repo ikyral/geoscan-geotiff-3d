@@ -159,6 +159,7 @@
               }
             }
           },
+          "400": { "description": "Invalid expression or query parameters" },
           "404": { "description": "Layer not found or coordinate outside bounds" }
         }
       }
@@ -206,6 +207,56 @@
             "content": { "image/png": { "schema": { "type": "string", "format": "binary" } } }
           },
           "404": { "description": "Layer not found" }
+        }
+      }
+    },
+    "/tiles/{layer_id}/terrain/{z}/{x}/{y}.f32": {
+      "get": {
+        "operationId": "getLayerTerrainTile",
+        "summary": "Render dynamic float32 heightmap tile in GeographicTilingScheme (WorldCRS84Quad)",
+        "parameters": [
+          { "name": "layer_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "z", "in": "path", "required": true, "schema": { "type": "integer" } },
+          { "name": "x", "in": "path", "required": true, "schema": { "type": "integer" } },
+          { "name": "y", "in": "path", "required": true, "schema": { "type": "integer" } },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "default": 65, "minimum": 17, "maximum": 129 }
+          },
+          {
+            "name": "resampling",
+            "in": "query",
+            "required": false,
+            "schema": { "$ref": "#/components/schemas/ResamplingMethod", "default": "bilinear" }
+          },
+          { "name": "nodata", "in": "query", "required": false, "schema": { "type": "number" } },
+          { "name": "fill", "in": "query", "required": false, "schema": { "type": "number", "default": 0.0 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Row-major little-endian float32 heightmap grid (size x size meters) in GeographicTilingScheme (WorldCRS84Quad)",
+            "headers": {
+              "X-Terrain-Size": {
+                "description": "Grid width and height in vertices",
+                "schema": { "type": "integer" }
+              },
+              "X-Terrain-Has-Data": {
+                "description": "\"1\" when at least one vertex has valid elevation data, \"0\" for flat fill tiles",
+                "schema": { "type": "string", "enum": ["0", "1"] }
+              },
+              "Cache-Control": {
+                "description": "\"public, max-age=300\" when layer is ready, \"no-store\" otherwise",
+                "schema": { "type": "string" }
+              }
+            },
+            "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "400": { "description": "Invalid tile coordinates or layer does not support 3D terrain" },
+          "404": { "description": "Layer not found" },
+          "422": { "description": "Query parameter validation failed" },
+          "503": { "description": "Raster file is temporarily unavailable" }
         }
       }
     }

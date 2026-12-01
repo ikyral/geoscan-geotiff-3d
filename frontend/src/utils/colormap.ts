@@ -39,6 +39,34 @@ export function sampleRgbStops(palette: Rgb[], t: number): Rgb {
   ];
 }
 
+/**
+ * Write an interpolated RGB color directly into a `Uint8ClampedArray` pixel buffer at
+ * `offset` without allocating a temporary `[r, g, b]` tuple.
+ */
+export function writeRgbStops(
+  palette: Rgb[],
+  t: number,
+  out: Uint8ClampedArray,
+  offset: number,
+): void {
+  if (palette.length === 1) {
+    const c = palette[0];
+    out[offset] = c[0];
+    out[offset + 1] = c[1];
+    out[offset + 2] = c[2];
+    return;
+  }
+  const clamped = Math.min(1, Math.max(0, Number.isFinite(t) ? t : 0));
+  const scaled = clamped * (palette.length - 1);
+  const idx = Math.min(palette.length - 2, Math.floor(scaled));
+  const frac = scaled - idx;
+  const a = palette[idx];
+  const b = palette[idx + 1];
+  out[offset] = Math.round(a[0] + (b[0] - a[0]) * frac);
+  out[offset + 1] = Math.round(a[1] + (b[1] - a[1]) * frac);
+  out[offset + 2] = Math.round(a[2] + (b[2] - a[2]) * frac);
+}
+
 export function gradientCss(stops: string[] | undefined): string {
   const palette = stops && stops.length > 0 ? stops : GRAY_STOPS;
   if (palette.length === 1) return palette[0];

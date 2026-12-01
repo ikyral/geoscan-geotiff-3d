@@ -1,4 +1,14 @@
-import { Component, lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { apiClient } from "./api/client";
 import styles from "./App.module.css";
@@ -11,8 +21,9 @@ import { StyleControls } from "./components/StyleControls";
 import { Toasts } from "./components/Toasts";
 import { UploadDropzone } from "./components/UploadDropzone";
 import { useLayerWorkspace } from "./hooks/useLayerWorkspace";
-import type { HealthResponse } from "./types/api";
+import type { HealthResponse, RenderParams } from "./types/api";
 import { colormapLookup } from "./utils/colormap";
+import { GLOBAL_TERRAIN_ID } from "./utils/terrainHelpers";
 import { PENDING_STATUSES, formatPercent } from "./utils/format";
 import { applyTheme, initialTheme, type Theme } from "./utils/theme";
 
@@ -60,7 +71,20 @@ export function App() {
   const [mockMode, setMockMode] = useState<boolean>(apiClient.isMockMode);
   /** Only matters below 1000 px, where the inspector is a drawer over the globe. */
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const inspectorToggleRef = useRef<HTMLButtonElement | null>(null);
   const [theme, setTheme] = useState<Theme>(initialTheme);
+
+  useEffect(() => {
+    if (!inspectorOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setInspectorOpen(false);
+        inspectorToggleRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [inspectorOpen]);
 
   const toggleTheme = () => {
     const next = theme === "dark" ? "light" : "dark";
@@ -90,7 +114,60 @@ export function App() {
   };
 
   const selected = ws.selectedDetail;
+  const selectedId = selected?.id ?? null;
   const selectedParams = selected ? ws.renderParams[selected.id] : undefined;
+  const {
+    flyTo,
+    deleteLayer,
+    rescan,
+    retry,
+    handleUploaded,
+    setTerrainLayer,
+    updateRenderParams,
+    globalTerrain,
+  } = ws;
+
+  const handleFlyTo = useCallback(
+    (id: string) => {
+      void flyTo(id);
+    },
+    [flyTo],
+  );
+  const handleDelete = useCallback(
+    (id: string) => {
+      void deleteLayer(id);
+    },
+    [deleteLayer],
+  );
+  const handleRescan = useCallback(() => {
+    void rescan();
+  }, [rescan]);
+  const handleRetry = useCallback(() => {
+    void retry();
+  }, [retry]);
+  const handleSelectTerrain = useCallback(
+    (id: string | null) => {
+      setTerrainLayer(id);
+    },
+    [setTerrainLayer],
+  );
+  const handleStyleChange = useCallback(
+    (params: RenderParams) => {
+      if (selectedId) updateRenderParams(selectedId, params);
+    },
+    [selectedId, updateRenderParams],
+  );
+  const handleToggleTerrain = useCallback(
+    (active: boolean) => {
+      if (!selectedId) return;
+      setTerrainLayer(active ? selectedId : globalTerrain ? GLOBAL_TERRAIN_ID : null);
+    },
+    [selectedId, globalTerrain, setTerrainLayer],
+  );
+  const uploadNode = useMemo(
+    () => <UploadDropzone key={String(mockMode)} onUploaded={handleUploaded} />,
+    [mockMode, handleUploaded],
+  );
 
   return (
     <div className={styles.shell}>
@@ -116,7 +193,7 @@ export function App() {
             <span>{ws.error}</span>
             <span className={styles.bannerActions}>
               {(ws.offline || !ws.health) && (
-                <button type="button" className={ui.btn} onClick={() => void ws.retry()}>
+                <button type="button" className={ui.btn} onClick={handleRetry}>
                   Повторить
                 </button>
               )}
@@ -137,20 +214,21 @@ export function App() {
             layers={ws.layers}
             viewState={ws.viewState}
             selectedId={ws.selectedId}
+            terrainLayerId={ws.terrainLayerId}
             rescanning={ws.rescanning}
             loading={!ws.listLoaded}
             offline={ws.offline}
             deletingIds={ws.deletingIds}
             // A new key per API mode unmounts the dropzone, which aborts a running upload.
-            upload={<UploadDropzone key={String(mockMode)} onUploaded={ws.handleUploaded} />}
+            upload={uploadNode}
             onSelect={ws.selectLayer}
             onToggleVisible={ws.toggleVisible}
             onOpacityChange={ws.setOpacity}
             onMove={ws.moveLayer}
-            onFlyTo={(id) => void ws.flyTo(id)}
-            onDelete={(id) => void ws.deleteLayer(id)}
-            onRescan={() => void ws.rescan()}
-            onRetry={() => void ws.retry()}
+            onFlyTo={handleFlyTo}
+            onDelete={handleDelete}
+            onRescan={handleRescan}
+            onRetry={handleRetry}
           />
         </div>
 
@@ -182,11 +260,19 @@ export function App() {
               apiBaseUrl={apiClient.getBaseUrl()}
               mockMode={mockMode}
               colormaps={colormapStops}
+              globalTerrain={ws.globalTerrain}
+              terrainLayerId={ws.terrainLayerId}
+              terrainLayer={ws.terrainLayer}
+              terrainCandidates={ws.terrainCandidates}
+              terrainExaggeration={ws.terrainExaggeration}
+              onSelectTerrain={handleSelectTerrain}
+              onTerrainExaggerationChange={ws.setTerrainExaggeration}
             />
           </Suspense>
         </GlobeErrorBoundary>
         <Toasts toasts={ws.toasts} onDismiss={ws.dismissToast} />
         <button
+          ref={inspectorToggleRef}
           type="button"
           className={`${ui.btn} ${styles.inspectorToggle}`}
           aria-expanded={inspectorOpen}
@@ -225,7 +311,11 @@ export function App() {
                 params={selectedParams}
                 colormaps={colormaps}
                 expressionPresets={ws.presets?.expressions ?? []}
-                onChange={(params) => ws.updateRenderParams(selected.id, params)}
+                onChange={handleStyleChange}
+                isTerrainActive={ws.terrainLayerId === selected.id}
+                terrainExaggeration={ws.terrainExaggeration}
+                onToggleTerrain={handleToggleTerrain}
+                onTerrainExaggerationChange={ws.setTerrainExaggeration}
               />
             ) : (
               <p className={styles.placeholder}>
