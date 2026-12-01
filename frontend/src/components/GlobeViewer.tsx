@@ -45,6 +45,13 @@ import {
   renderMockTile,
 } from "../utils/mockTiles";
 import { buildTerrainTileUrlTemplate, buildTileUrlTemplate } from "../utils/tileUrl";
+import {
+  collectLocalDemPreloadUrls,
+  computePreloadLevels,
+  estimateGeoLevelForRect,
+  preloadLocalDemTiles,
+} from "../utils/terrainPreloader";
+import type { DegreeRectangle } from "../utils/mockTiles";
 import styles from "./GlobeViewer.module.css";
 import ui from "./ui.module.css";
 
@@ -85,6 +92,9 @@ const TILE_ERROR_FLUSH_MS = 300;
 
 /** A replaced layer stays under its successor until the tile queue drains, at most this long. */
 const RETIRE_FALLBACK_MS = 4000;
+
+/** Debounce before background 3D terrain preloading starts when flat globe is active. */
+const PRELOAD_DEBOUNCE_MS = 400;
 
 const OSM_CREDIT = "© участники OpenStreetMap";
 const CARTO_CREDIT = `${OSM_CREDIT} © CARTO`;
@@ -249,8 +259,15 @@ export const GlobeViewer = memo(function GlobeViewer({
   const globalTerrainRef = useRef(globalTerrain);
   const terrainLayerRef = useRef(terrainLayer);
   const terrainExaggerationRef = useRef(terrainExaggeration);
+  const apiBaseUrlRef = useRef(apiBaseUrl);
+  const mockModeRef = useRef(mockMode);
+  const terrainCandidatesRef = useRef(terrainCandidates);
   const terrariumSourceRef = useRef<TerrariumTileSource | null>(null);
   const terrainProviderRef = useRef<DemTerrainProvider | null>(null);
+  const localDemCacheRef = useRef<Map<string, Float32Array>>(new Map());
+  const preloadAbortRef = useRef<AbortController | null>(null);
+  const preloadTimerRef = useRef<number | null>(null);
+  const tilesLoadingRef = useRef(false);
   const activeFlyGuardRef = useRef<FlyClearanceGuard | null>(null);
   const terrainLiftPendingRef = useRef(false);
   const tileReadyRafRef = useRef<number | null>(null);
@@ -290,6 +307,9 @@ export const GlobeViewer = memo(function GlobeViewer({
     globalTerrainRef.current = globalTerrain;
     terrainLayerRef.current = terrainLayer;
     terrainExaggerationRef.current = terrainExaggeration;
+    apiBaseUrlRef.current = apiBaseUrl;
+    mockModeRef.current = mockMode;
+    terrainCandidatesRef.current = terrainCandidates;
   });
 
   const flushRetiring = useCallback(() => {
@@ -485,6 +505,7 @@ export const GlobeViewer = memo(function GlobeViewer({
     viewer.scene.globe.loadingDescendantLimit = 20;
     const removeProgressListener = viewer.scene.globe.tileLoadProgressEvent.addEventListener(
       (queued: number) => {
+        tilesLoadingRef.current = queued > 0;
         setTilesLoading(queued > 0);
         // The replacement layers have their tiles: the old ones underneath can go.
         if (queued === 0) flushRetiring();
@@ -492,6 +513,7 @@ export const GlobeViewer = memo(function GlobeViewer({
     );
     const removeCameraListener = viewer.camera.moveEnd.addEventListener(() => {
       setIsOblique(viewer.camera.pitch > CesiumMath.toRadians(-70));
+      scheduleBackgroundPreloadRef.current();
     });
     // Cesium has no localization: translate the only visible caption of the credit bar.
     const expandLink = viewer.bottomContainer.querySelector(".cesium-credit-expand-link");
@@ -513,6 +535,7 @@ export const GlobeViewer = memo(function GlobeViewer({
     handler.setInputAction(cancelCameraGuard, ScreenSpaceEventType.PINCH_START);
 
     const registry = imageryMapRef.current;
+    const localDemCache = localDemCacheRef.current;
     return () => {
       unmountedRef.current = true;
       pointAbortRef.current?.abort();
@@ -523,6 +546,10 @@ export const GlobeViewer = memo(function GlobeViewer({
       retireTimerRef.current = null;
       if (tileReadyRafRef.current !== null) window.cancelAnimationFrame(tileReadyRafRef.current);
       tileReadyRafRef.current = null;
+      if (preloadTimerRef.current !== null) window.clearTimeout(preloadTimerRef.current);
+      preloadTimerRef.current = null;
+      preloadAbortRef.current?.abort();
+      preloadAbortRef.current = null;
       retiringRef.current = [];
       removeCameraListener();
       removeProgressListener();
@@ -531,6 +558,7 @@ export const GlobeViewer = memo(function GlobeViewer({
       basemapLayerRef.current = null;
       terrariumSourceRef.current?.clear();
       terrariumSourceRef.current = null;
+      localDemCache.clear();
       terrainProviderRef.current = null;
       if (!viewer.isDestroyed()) viewer.destroy();
       viewerRef.current = null;
@@ -699,6 +727,128 @@ export const GlobeViewer = memo(function GlobeViewer({
     if (changed) viewer.scene.requestRender();
   }, [layers, apiBaseUrl, mockMode, colormapsVersion, flushRetiring]);
 
+  const cancelBackgroundPreload = useCallback(() => {
+    if (preloadTimerRef.current !== null) {
+      window.clearTimeout(preloadTimerRef.current);
+      preloadTimerRef.current = null;
+    }
+    preloadAbortRef.current?.abort();
+    preloadAbortRef.current = null;
+    terrariumSourceRef.current?.cancelPreloads();
+  }, []);
+
+  const runBackgroundPreload = useCallback(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) return;
+    if (mockModeRef.current || globalTerrainRef.current || terrainLayerRef.current) return;
+    if (tilesLoadingRef.current) {
+      // Wait for flat-globe imagery to finish before using network/CPU for 3D terrain warming.
+      if (preloadTimerRef.current !== null) window.clearTimeout(preloadTimerRef.current);
+      preloadTimerRef.current = window.setTimeout(() => {
+        preloadTimerRef.current = null;
+        scheduleBackgroundPreloadRef.current();
+      }, PRELOAD_DEBOUNCE_MS);
+      return;
+    }
+
+    preloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    preloadAbortRef.current = controller;
+
+    let rect: DegreeRectangle | null = null;
+    const viewRect = viewer.camera.computeViewRectangle(viewer.scene.globe.ellipsoid);
+    if (viewRect) {
+      rect = {
+        west: CesiumMath.toDegrees(viewRect.west),
+        south: CesiumMath.toDegrees(viewRect.south),
+        east: CesiumMath.toDegrees(viewRect.east),
+        north: CesiumMath.toDegrees(viewRect.north),
+      };
+    } else {
+      const fallbackLayer =
+        layersRef.current.find((entry) => entry.visible && entry.layer.bounds_wgs84)?.layer ??
+        layersRef.current.find((entry) => entry.layer.bounds_wgs84)?.layer;
+      if (fallbackLayer?.bounds_wgs84) {
+        const [west, south, east, north] = fallbackLayer.bounds_wgs84;
+        rect = { west, south, east, north };
+      }
+    }
+    if (!rect) return;
+
+    const targetLevel = estimateGeoLevelForRect(rect);
+    const levels = computePreloadLevels(targetLevel);
+    const source = (terrariumSourceRef.current ??= new TerrariumTileSource());
+
+    void (async () => {
+      for (const lvl of levels) {
+        if (controller.signal.aborted) return;
+        await source.preloadRect(rect, lvl, controller.signal);
+      }
+      if (controller.signal.aborted) return;
+
+      const visibleIds = new Set(
+        layersRef.current.filter((entry) => entry.visible).map((entry) => entry.layer.id),
+      );
+      const overlappingDem =
+        layersRef.current.find(
+          (entry) =>
+            entry.visible &&
+            isTerrainCapable(entry.layer) &&
+            entry.layer.bounds_wgs84 &&
+            boundsOverlap(entry.layer.bounds_wgs84, [rect.west, rect.south, rect.east, rect.north]),
+        )?.layer ??
+        terrainCandidatesRef.current
+          .filter(
+            (cand) =>
+              cand.bounds_wgs84 &&
+              boundsOverlap(cand.bounds_wgs84, [rect.west, rect.south, rect.east, rect.north]),
+          )
+          .sort((a, b) => Number(visibleIds.has(b.id)) - Number(visibleIds.has(a.id)))
+          .map((cand) => layersRef.current.find((entry) => entry.layer.id === cand.id)?.layer)
+          .find((layer): layer is LayerDetail => Boolean(layer));
+
+      if (!overlappingDem) return;
+      const demNodata = parseNodata(overlappingDem.nodata);
+      const urlTemplate = buildTerrainTileUrlTemplate(
+        overlappingDem.id,
+        {
+          size: DEFAULT_TERRAIN_TILE_SIZE,
+          resampling: "bilinear",
+          nodata: demNodata,
+          fill: LOCAL_DEM_NODATA_SENTINEL,
+        },
+        apiBaseUrlRef.current,
+      );
+      const urls = collectLocalDemPreloadUrls(
+        overlappingDem,
+        rect,
+        targetLevel,
+        urlTemplate,
+        12,
+        DEFAULT_TERRAIN_TILE_SIZE,
+      );
+      if (urls.length > 0 && !controller.signal.aborted) {
+        await preloadLocalDemTiles(
+          urls,
+          localDemCacheRef.current,
+          DEFAULT_TERRAIN_TILE_SIZE,
+          controller.signal,
+        );
+      }
+    })();
+  }, []);
+
+  const scheduleBackgroundPreload = useCallback(() => {
+    if (mockModeRef.current || globalTerrainRef.current || terrainLayerRef.current) return;
+    if (preloadTimerRef.current !== null) window.clearTimeout(preloadTimerRef.current);
+    preloadTimerRef.current = window.setTimeout(() => {
+      preloadTimerRef.current = null;
+      runBackgroundPreload();
+    }, PRELOAD_DEBOUNCE_MS);
+  }, [runBackgroundPreload]);
+  const scheduleBackgroundPreloadRef = useRef(scheduleBackgroundPreload);
+  scheduleBackgroundPreloadRef.current = scheduleBackgroundPreload;
+
   const terrainId = terrainLayer?.id ?? null;
   const terrainStatus = terrainLayer?.status ?? null;
   const terrainBoundsKey = terrainLayer?.bounds_wgs84 ? terrainLayer.bounds_wgs84.join(",") : "";
@@ -706,18 +856,24 @@ export const GlobeViewer = memo(function GlobeViewer({
   const terrainHeight = terrainLayer?.height ?? 0;
   const terrainNodata = parseNodata(terrainLayer?.nodata);
 
+  // Reset terrain caches only when switching API modes or backend origin, keeping warmed
+  // tiles alive across flat <-> 3D terrain toggles.
+  useEffect(() => {
+    cancelBackgroundPreload();
+    terrariumSourceRef.current?.clear();
+    localDemCacheRef.current.clear();
+  }, [mockMode, apiBaseUrl, cancelBackgroundPreload]);
+
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
-    if (!globalTerrain || mockMode) {
-      terrariumSourceRef.current?.clear();
-    }
     const activeTerrain = terrainLayerRef.current;
     const hasLocalTerrain = Boolean(
       activeTerrain && terrainStatus === "ready" && activeTerrain.bounds_wgs84,
     );
 
     if (globalTerrain || hasLocalTerrain) {
+      cancelBackgroundPreload();
       const globalSource = globalTerrain
         ? mockMode
           ? createMockGlobalTerrainSource()
@@ -741,6 +897,7 @@ export const GlobeViewer = memo(function GlobeViewer({
         layer: hasLocalTerrain ? activeTerrain : null,
         urlTemplate,
         globalSource,
+        localTileCache: !mockMode ? localDemCacheRef.current : undefined,
         size: DEFAULT_TERRAIN_TILE_SIZE,
         mockTileGenerator:
           mockMode && hasLocalTerrain && activeTerrain
@@ -791,6 +948,7 @@ export const GlobeViewer = memo(function GlobeViewer({
     }
     viewer.scene.globe.depthTestAgainstTerrain = false;
     viewer.scene.requestRender();
+    scheduleBackgroundPreload();
   }, [
     globalTerrain,
     terrainId,
@@ -802,6 +960,27 @@ export const GlobeViewer = memo(function GlobeViewer({
     apiBaseUrl,
     mockMode,
     ensureTerrainClearance,
+    cancelBackgroundPreload,
+    scheduleBackgroundPreload,
+  ]);
+
+  const terrainCandidateIds = terrainCandidates.map((c) => c.id).join(",");
+  const visibleLayerIds = layers
+    .filter((entry) => entry.visible)
+    .map((entry) => entry.layer.id)
+    .join(",");
+
+  useEffect(() => {
+    if (!globalTerrain && !terrainLayer && !mockMode) {
+      scheduleBackgroundPreload();
+    }
+  }, [
+    globalTerrain,
+    terrainLayer,
+    mockMode,
+    terrainCandidateIds,
+    visibleLayerIds,
+    scheduleBackgroundPreload,
   ]);
 
   useEffect(() => {

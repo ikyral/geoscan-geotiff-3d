@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     tile_cache_size: int = Field(default=512, ge=0)
     tile_cache_max_mb: int = Field(default=64, ge=0)
     raw_cache_max_mb: int = Field(default=64, ge=0)
-    terrain_cache_max_mb: int = Field(default=16, ge=0)
+    terrain_cache_max_mb: int = Field(default=32, ge=0)
     max_open_datasets: int = Field(default=12, ge=4, le=64)
     tile_png_compress_level: int = Field(default=1, ge=0, le=9)
 

@@ -48,6 +48,7 @@ const FLAT_TILE_SIZE = 17;
 const GLOBAL_MIN_FETCH_LEVEL = 4;
 const BOUNDS_EPSILON_DEG = 1e-9;
 const DEFAULT_FEATHER_STEPS = 4;
+const DEFAULT_MAX_LOCAL_CACHE_ENTRIES = 128;
 
 const FLAT_TILE_BUFFER = new Float32Array(FLAT_TILE_SIZE * FLAT_TILE_SIZE);
 let scratchDist = new Uint16Array(0);
@@ -57,6 +58,8 @@ export interface DemTerrainProviderOptions {
   layer?: LayerDetail | null;
   urlTemplate?: string;
   globalSource?: GlobalTerrainSource | null;
+  localTileCache?: Map<string, Float32Array>;
+  maxLocalCacheEntries?: number;
   size?: number;
   credit?: Credit | string;
   mockTileGenerator?: (rect: DegreeRectangle, size: number) => Float32Array;
@@ -212,6 +215,8 @@ export class DemTerrainProvider implements TerrainProvider {
   private readonly urlTemplate: string;
   private readonly bounds: [number, number, number, number] | null;
   private readonly globalSource: GlobalTerrainSource | null;
+  private readonly localTileCache: Map<string, Float32Array> | null;
+  private readonly maxLocalCacheEntries: number;
   private readonly mockTileGenerator?: (rect: DegreeRectangle, size: number) => Float32Array;
   private readonly onTileReady?: () => void;
   private readonly levelZeroMaximumGeometricError: number;
@@ -224,6 +229,11 @@ export class DemTerrainProvider implements TerrainProvider {
     this.urlTemplate = options.urlTemplate ?? "";
     this.bounds = this.layer?.bounds_wgs84 ?? null;
     this.globalSource = options.globalSource ?? null;
+    this.localTileCache = options.localTileCache ?? null;
+    this.maxLocalCacheEntries = Math.max(
+      16,
+      options.maxLocalCacheEntries ?? DEFAULT_MAX_LOCAL_CACHE_ENTRIES,
+    );
     this.mockTileGenerator = options.mockTileGenerator;
     this.onTileReady = options.onTileReady;
     this.credit =
@@ -369,7 +379,10 @@ export class DemTerrainProvider implements TerrainProvider {
     if (!canFetchLocal) {
       if (this.globalSource && level >= GLOBAL_MIN_FETCH_LEVEL) {
         const sampleSize = GLOBAL_TERRAIN_TILE_SIZE;
-        return this.globalSource.sampleRect(rect, level, sampleSize).then(({ heights }) => {
+        const samplePromise = request
+          ? this.globalSource.sampleRect(rect, level, sampleSize, request)
+          : this.globalSource.sampleRect(rect, level, sampleSize);
+        return samplePromise.then(({ heights }) => {
           queueMicrotask(() => this.onTileReady?.());
           return new HeightmapTerrainData({
             buffer: heights,
@@ -400,20 +413,27 @@ export class DemTerrainProvider implements TerrainProvider {
         .replace("{x}", String(x))
         .replace("{y}", String(y));
 
-      const fetchPromise = Resource.fetchArrayBuffer({ url, request });
-      if (!fetchPromise) {
-        return undefined;
-      }
-
-      const expectedBytes = this.size * this.size * 4;
-      localHeightsPromise = fetchPromise.then((buffer) => {
-        if (buffer.byteLength !== expectedBytes) {
-          throw new Error(
-            `Unexpected terrain tile byteLength: got ${buffer.byteLength}, expected ${expectedBytes}`,
-          );
+      const cachedLocal = this.getCachedLocalTile(url);
+      if (cachedLocal) {
+        localHeightsPromise = Promise.resolve(cachedLocal);
+      } else {
+        const fetchPromise = Resource.fetchArrayBuffer({ url, request });
+        if (!fetchPromise) {
+          return undefined;
         }
-        return new Float32Array(buffer);
-      });
+
+        const expectedBytes = this.size * this.size * 4;
+        localHeightsPromise = fetchPromise.then((buffer) => {
+          if (buffer.byteLength !== expectedBytes) {
+            throw new Error(
+              `Unexpected terrain tile byteLength: got ${buffer.byteLength}, expected ${expectedBytes}`,
+            );
+          }
+          const raw = new Float32Array(buffer);
+          this.setCachedLocalTile(url, raw);
+          return this.localTileCache ? new Float32Array(raw) : raw;
+        });
+      }
     }
 
     const globalSource = this.globalSource;
@@ -434,6 +454,17 @@ export class DemTerrainProvider implements TerrainProvider {
       });
     }
 
+    // Start global Terrarium sampling in parallel when we know or expect we'll need it
+    // (initial online probe or tile crossing DEM edges), avoiding sequential round-trip latency.
+    const shouldPrefetchGlobal =
+      this.globalReachable !== "offline" &&
+      (this.globalReachable === "unknown" || !this.isStrictlyInsideBounds(rect));
+    const parallelGlobalPromise = shouldPrefetchGlobal
+      ? request
+        ? globalSource.sampleRect(rect, level, this.size, request)
+        : globalSource.sampleRect(rect, level, this.size)
+      : null;
+
     const activeLayer = this.layer;
     return localHeightsPromise.then(async (localHeights) => {
       const allValid = isAllValidLocal(localHeights);
@@ -444,7 +475,10 @@ export class DemTerrainProvider implements TerrainProvider {
       } else if (this.globalReachable === "offline") {
         buffer = applyOfflineShiftAndBlend(localHeights, activeLayer, this.size, allValid);
       } else {
-        const globalRes = await globalSource.sampleRect(rect, level, this.size);
+        const globalRes = await (parallelGlobalPromise ??
+          (request
+            ? globalSource.sampleRect(rect, level, this.size, request)
+            : globalSource.sampleRect(rect, level, this.size)));
         this.globalReachable = globalRes.hasData ? "online" : "offline";
         if (globalRes.hasData) {
           buffer = allValid
@@ -480,6 +514,41 @@ export class DemTerrainProvider implements TerrainProvider {
       return this.globalSource.samplePoint(lonDeg, latDeg, 9);
     }
     return null;
+  }
+
+  private getCachedLocalTile(url: string): Float32Array | null {
+    if (!this.localTileCache) return null;
+    const cached = this.localTileCache.get(url);
+    if (!cached) return null;
+    this.localTileCache.delete(url);
+    this.localTileCache.set(url, cached);
+    // Return a fresh copy so in-place offline shifting or sanitization cannot mutate the cache.
+    return new Float32Array(cached);
+  }
+
+  private setCachedLocalTile(url: string, heights: Float32Array): void {
+    if (!this.localTileCache) return;
+    if (this.localTileCache.has(url)) {
+      this.localTileCache.delete(url);
+    } else if (this.localTileCache.size >= this.maxLocalCacheEntries) {
+      const oldest = this.localTileCache.keys().next().value;
+      if (oldest !== undefined) {
+        this.localTileCache.delete(oldest);
+      }
+    }
+    this.localTileCache.set(url, new Float32Array(heights));
+  }
+
+  private isStrictlyInsideBounds(rect: DegreeRectangle): boolean {
+    if (!this.bounds) return false;
+    const [west, south, east, north] = this.bounds;
+    if (rect.south < south + BOUNDS_EPSILON_DEG || rect.north > north - BOUNDS_EPSILON_DEG) {
+      return false;
+    }
+    return splitLonIntervals(west, east).some(
+      ([intWest, intEast]) =>
+        rect.west >= intWest + BOUNDS_EPSILON_DEG && rect.east <= intEast - BOUNDS_EPSILON_DEG,
+    );
   }
 
   private intersectsBounds(x: number, y: number, level: number): boolean {

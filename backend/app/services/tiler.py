@@ -2509,6 +2509,218 @@ class TileService:
         )
         return self.get_cached_terrain_tile_prepared(prep)
 
+    def _try_read_terrain_tile_fast(
+        self,
+        *,
+        ds: DatasetReader,
+        meta: _DatasetMeta,
+        prep: _PreparedTerrainRequest,
+        band_idx: int,
+        band_dtype: str,
+        eff_ds_nodata: float | None,
+        shifted_alpha: bool,
+    ) -> tuple[np.ndarray, np.ndarray] | None:
+        """Fast direct-read + PIL affine warp for eligible terrain tiles."""
+        if meta.crs is None or meta.has_internal_mask:
+            return None
+        if prep.resampling not in ("nearest", "bilinear", "cubic"):
+            return None
+        if band_dtype not in (
+            "uint8",
+            "uint16",
+            "int16",
+            "uint32",
+            "int32",
+            "float32",
+            "float64",
+        ):
+            return None
+
+        size = prep.size
+        x0 = prep.west - 0.5 * prep.dx
+        x1 = prep.east + 0.5 * prep.dx
+        y1 = prep.north + 0.5 * prep.dy
+        y0 = prep.south - 0.5 * prep.dy
+        mx = 0.5 * (x0 + x1)
+        my = 0.5 * (y0 + y1)
+
+        if meta.crs == _WGS84_CRS:
+            xs = [x0, x1, x0, x1, mx, prep.west, prep.east, prep.west]
+            ys = [y1, y1, y0, y0, my, prep.north, prep.north, prep.south]
+        else:
+            tr = self._get_transformer(meta.crs_wkt)
+            xs, ys = tr.transform(
+                [x0, x1, x0, x1, mx, prep.west, prep.east, prep.west],
+                [y1, y1, y0, y0, my, prep.north, prep.north, prep.south],
+            )
+            if not (
+                all(math.isfinite(float(v)) for v in xs)
+                and all(math.isfinite(float(v)) for v in ys)
+            ):
+                return None
+
+        inv_tr = ~ds.transform
+        cs, rs = inv_tr @ (np.asarray(xs, dtype=np.float64), np.asarray(ys, dtype=np.float64))
+        c00, c10, c01, c11, cm, cw0, ce0, cw1 = (float(v) for v in cs)
+        r00, r10, r01, r11, rm, rn0, rn1, rs0 = (float(v) for v in rs)
+        if not all(
+            math.isfinite(v)
+            for v in (c00, c10, c01, c11, cm, cw0, ce0, cw1, r00, r10, r01, r11, rm, rn0, rn1, rs0)
+        ):
+            return None
+
+        min_c = min(c00, c10, c01, c11)
+        max_c = max(c00, c10, c01, c11)
+        min_r = min(r00, r10, r01, r11)
+        max_r = max(r00, r10, r01, r11)
+
+        err = max(
+            abs((c10 + c01 - c00) - c11),
+            abs((r10 + r01 - r00) - r11),
+            abs(0.5 * (c00 + c11) - cm),
+            abs(0.5 * (r00 + r11) - rm),
+        )
+        if err > 0.125:
+            return None
+
+        if max_c <= 0.0 or min_c >= ds.width or max_r <= 0.0 or min_r >= ds.height:
+            return (
+                np.empty((size, size), dtype=np.float32),
+                np.zeros((size, size), dtype=bool),
+            )
+
+        c0 = max(0, math.floor(min_c) - 2)
+        r0 = max(0, math.floor(min_r) - 2)
+        c1 = min(ds.width, math.ceil(max_c) + 2)
+        r1 = min(ds.height, math.ceil(max_r) + 2)
+        win_w = c1 - c0
+        win_h = r1 - r0
+        if win_w <= 0 or win_h <= 0 or win_w > 2048 or win_h > 2048:
+            return None
+
+        detail = prep.detail
+        if shifted_alpha and detail.alpha_band is not None:
+            alpha_idx: int | None = detail.alpha_band
+        elif ColorInterp.alpha in meta.colorinterp:
+            alpha_idx = meta.colorinterp.index(ColorInterp.alpha) + 1
+        else:
+            alpha_idx = None
+
+        cwin = windows.Window(c0, r0, win_w, win_h)
+        alpha_raw: np.ndarray | None = None
+        if alpha_idx is not None:
+            alpha_dtype = (
+                meta.dtypes[alpha_idx - 1] if alpha_idx - 1 < len(meta.dtypes) else band_dtype
+            )
+            if alpha_dtype == band_dtype:
+                arr = np.asarray(ds.read(indexes=[band_idx, alpha_idx], window=cwin))
+                elev_raw = arr[0]
+                alpha_raw = arr[1]
+            else:
+                elev_raw = np.asarray(ds.read(band_idx, window=cwin))
+                alpha_raw = np.asarray(ds.read(alpha_idx, window=cwin))
+        else:
+            elev_raw = np.asarray(ds.read(band_idx, window=cwin))
+
+        elev_src = np.asarray(elev_raw, dtype=np.float32)
+        valid_src = np.isfinite(elev_src)
+        if eff_ds_nodata is not None and math.isfinite(eff_ds_nodata):
+            if abs(eff_ds_nodata) <= float(np.finfo(np.float32).max):
+                valid_src &= ~np.isclose(elev_src, np.float32(eff_ds_nodata), rtol=1e-6, atol=1e-5)
+            else:
+                valid_src &= ~np.isclose(elev_raw, eff_ds_nodata, rtol=1e-6, atol=1e-5)
+
+        if alpha_raw is not None:
+            valid_src &= np.isfinite(alpha_raw)
+            if prep.resampling == "nearest":
+                valid_src &= alpha_raw > 0
+            elif shifted_alpha:
+                if alpha_raw.dtype == np.uint16:
+                    valid_src &= alpha_raw >= 65534.5
+                elif alpha_raw.dtype == np.uint8:
+                    valid_src &= alpha_raw >= 254.5
+                elif alpha_raw.dtype == np.int16:
+                    valid_src &= alpha_raw >= 32766.5
+                else:
+                    valid_src &= alpha_raw > 0
+            else:
+                if alpha_raw.dtype == np.uint8:
+                    valid_src &= alpha_raw >= 127.5
+                elif alpha_raw.dtype == np.uint16:
+                    valid_src &= alpha_raw >= 32767.5
+                elif alpha_raw.dtype == np.int16:
+                    valid_src &= alpha_raw >= 16383.5
+                else:
+                    valid_src &= alpha_raw >= 0.5
+
+        if not bool(valid_src.any()):
+            return (
+                np.empty((size, size), dtype=np.float32),
+                np.zeros((size, size), dtype=bool),
+            )
+
+        all_valid = bool(valid_src.all())
+        fully_inside = (
+            (min_c - c0 >= 0.5)
+            and (max_c - c0 <= win_w - 0.5)
+            and (min_r - r0 >= 0.5)
+            and (max_r - r0 <= win_h - 0.5)
+        )
+        span = float(size - 1)
+        aff_a = (ce0 - cw0) / span
+        aff_b = (cw1 - cw0) / span
+        aff_d = (rn1 - rn0) / span
+        aff_e = (rs0 - rn0) / span
+        aff = (
+            aff_a,
+            aff_b,
+            cw0 - 0.5 * aff_a - 0.5 * aff_b - c0,
+            aff_d,
+            aff_e,
+            rn0 - 0.5 * aff_d - 0.5 * aff_e - r0,
+        )
+        pil_res = _PIL_RESAMPLE_MAP[prep.resampling]
+
+        if all_valid and fully_inside:
+            warped = Image.fromarray(np.ascontiguousarray(elev_src), mode="F").transform(
+                (size, size), Image.Transform.AFFINE, aff, resample=pil_res
+            )
+            return (
+                np.asarray(warped, dtype=np.float32),
+                np.ones((size, size), dtype=bool),
+            )
+
+        if prep.resampling in ("nearest", "bilinear") and not shifted_alpha:
+            w_mask = np.asarray(
+                Image.fromarray(valid_src.astype(np.float32), mode="F").transform(
+                    (size, size), Image.Transform.AFFINE, aff, resample=pil_res
+                ),
+                dtype=np.float32,
+            )
+            valid_out = w_mask > 0.5 if prep.resampling == "nearest" else w_mask >= 0.5
+            if not bool(valid_out.any()):
+                return (
+                    np.empty((size, size), dtype=np.float32),
+                    valid_out,
+                )
+            masked_elev = np.ascontiguousarray(
+                np.where(valid_src, elev_src, np.float32(0.0)), dtype=np.float32
+            )
+            w_d = np.asarray(
+                Image.fromarray(masked_elev, mode="F").transform(
+                    (size, size), Image.Transform.AFFINE, aff, resample=pil_res
+                ),
+                dtype=np.float32,
+            )
+            if prep.resampling == "bilinear":
+                raw = np.zeros((size, size), dtype=np.float32)
+                raw[valid_out] = w_d[valid_out] / w_mask[valid_out]
+            else:
+                raw = w_d
+            return (raw, valid_out)
+
+        return None
+
     def render_terrain_tile_prepared(self, prep: _PreparedTerrainRequest) -> tuple[bytes, bool]:
         """Render a vertex-aligned GeographicTilingScheme float32 heightmap tile."""
         if prep.oob_flat:
@@ -2588,102 +2800,116 @@ class TileService:
                     and meta.colorinterp[detail.alpha_band - 1] != ColorInterp.alpha
                 )
 
-                vrt_params: dict[str, Any] = {
-                    "crs": _WGS84_CRS,
-                    "transform": dst_transform,
-                    "width": prep.size,
-                    "height": prep.size,
-                    "resampling": Resampling[prep.resampling],
-                    "dtype": "float32",
-                    "NUM_THREADS": "1",
-                }
-                if eff_ds_nodata is not None and not (has_alpha and eff_ds_nodata > 0):
-                    vrt_params["nodata"] = float("nan")
-                    vrt_params["src_nodata"] = eff_ds_nodata
-                    vrt_params["add_alpha"] = False
-                else:
-                    vrt_params["add_alpha"] = not has_alpha
-
                 has_data = False
                 raw = np.empty((prep.size, prep.size), dtype=np.float32)
                 valid = np.zeros((prep.size, prep.size), dtype=bool)
-                try:
-                    with WarpedVRT(ds, **vrt_params) as vrt:
-                        alpha_idx_to_read: int | None = None
-                        alpha_mode: str | None = None
-                        if ColorInterp.alpha in vrt.colorinterp:
-                            alpha_idx_to_read = vrt.colorinterp.index(ColorInterp.alpha) + 1
-                            alpha_mode = "ci"
-                        elif (
-                            detail.alpha_band is not None
-                            and len(meta.colorinterp) >= detail.alpha_band
-                            and shifted_alpha
-                        ):
-                            alpha_idx_to_read = detail.alpha_band
-                            alpha_mode = "shifted"
-
-                        alpha_band_arr: np.ndarray | None = None
-                        if alpha_idx_to_read is not None:
-                            masked_both = vrt.read([band_idx, alpha_idx_to_read], masked=True)
-                            raw = np.asarray(masked_both.data[0], dtype=np.float32)
-                            valid = (~np.ma.getmaskarray(masked_both)[0]) & np.isfinite(raw)
-                            alpha_band_arr = np.asarray(masked_both.data[1])
-                        else:
-                            masked = vrt.read(band_idx, masked=True)
-                            raw = np.asarray(masked.data, dtype=np.float32)
-                            valid = (~np.ma.getmaskarray(masked)) & np.isfinite(raw)
-
-                        if eff_ds_nodata is not None and math.isfinite(eff_ds_nodata):
-                            valid &= ~np.isclose(
-                                raw, np.float32(eff_ds_nodata), rtol=1e-6, atol=1e-5
-                            )
-
-                        if alpha_band_arr is not None:
-                            valid &= np.isfinite(alpha_band_arr)
-                            if prep.resampling == "nearest":
-                                valid &= alpha_band_arr > 0
-                            elif alpha_mode == "ci":
-                                if vrt_params.get("add_alpha"):
-                                    alpha_dtype = "uint8"
-                                elif ColorInterp.alpha in meta.colorinterp:
-                                    alpha_dtype = meta.dtypes[
-                                        meta.colorinterp.index(ColorInterp.alpha)
-                                    ]
-                                elif detail.alpha_band is not None and detail.alpha_band - 1 < len(
-                                    meta.dtypes
-                                ):
-                                    alpha_dtype = meta.dtypes[detail.alpha_band - 1]
-                                else:
-                                    alpha_dtype = "float32"
-
-                                if alpha_dtype == "uint8":
-                                    valid &= alpha_band_arr >= 127.5
-                                elif alpha_dtype == "uint16":
-                                    valid &= alpha_band_arr >= 32767.5
-                                elif alpha_dtype == "int16":
-                                    valid &= alpha_band_arr >= 16383.5
-                                else:
-                                    valid &= alpha_band_arr > 0.5
-                            else:
-                                alpha_dtype = (
-                                    meta.dtypes[detail.alpha_band - 1]
-                                    if detail.alpha_band is not None
-                                    and detail.alpha_band - 1 < len(meta.dtypes)
-                                    else "float32"
-                                )
-                                if alpha_dtype == "uint16":
-                                    valid &= alpha_band_arr >= 65534.5
-                                elif alpha_dtype == "uint8":
-                                    valid &= alpha_band_arr >= 254.5
-                                elif alpha_dtype == "int16":
-                                    valid &= alpha_band_arr >= 32766.5
-                                else:
-                                    valid &= alpha_band_arr > 0
+                fast_res = self._try_read_terrain_tile_fast(
+                    ds=ds,
+                    meta=meta,
+                    prep=prep,
+                    band_idx=band_idx,
+                    band_dtype=band_dtype,
+                    eff_ds_nodata=eff_ds_nodata,
+                    shifted_alpha=shifted_alpha,
+                )
+                if fast_res is not None:
+                    raw, valid = fast_res
                     has_data = bool(np.any(valid))
-                except RasterioIOError:
-                    raise
-                except (WarpOperationError, RasterioError):
-                    has_data = False
+                else:
+                    vrt_params: dict[str, Any] = {
+                        "crs": _WGS84_CRS,
+                        "transform": dst_transform,
+                        "width": prep.size,
+                        "height": prep.size,
+                        "resampling": Resampling[prep.resampling],
+                        "dtype": "float32",
+                        "NUM_THREADS": "1",
+                    }
+                    if eff_ds_nodata is not None and not (has_alpha and eff_ds_nodata > 0):
+                        vrt_params["nodata"] = float("nan")
+                        vrt_params["src_nodata"] = eff_ds_nodata
+                        vrt_params["add_alpha"] = False
+                    else:
+                        vrt_params["add_alpha"] = not has_alpha
+
+                    try:
+                        with WarpedVRT(ds, **vrt_params) as vrt:
+                            alpha_idx_to_read: int | None = None
+                            alpha_mode: str | None = None
+                            if ColorInterp.alpha in vrt.colorinterp:
+                                alpha_idx_to_read = vrt.colorinterp.index(ColorInterp.alpha) + 1
+                                alpha_mode = "ci"
+                            elif (
+                                detail.alpha_band is not None
+                                and len(meta.colorinterp) >= detail.alpha_band
+                                and shifted_alpha
+                            ):
+                                alpha_idx_to_read = detail.alpha_band
+                                alpha_mode = "shifted"
+
+                            alpha_band_arr: np.ndarray | None = None
+                            if alpha_idx_to_read is not None:
+                                masked_both = vrt.read([band_idx, alpha_idx_to_read], masked=True)
+                                raw = np.asarray(masked_both.data[0], dtype=np.float32)
+                                valid = (~np.ma.getmaskarray(masked_both)[0]) & np.isfinite(raw)
+                                alpha_band_arr = np.asarray(masked_both.data[1])
+                            else:
+                                masked = vrt.read(band_idx, masked=True)
+                                raw = np.asarray(masked.data, dtype=np.float32)
+                                valid = (~np.ma.getmaskarray(masked)) & np.isfinite(raw)
+
+                            if eff_ds_nodata is not None and math.isfinite(eff_ds_nodata):
+                                valid &= ~np.isclose(
+                                    raw, np.float32(eff_ds_nodata), rtol=1e-6, atol=1e-5
+                                )
+
+                            if alpha_band_arr is not None:
+                                valid &= np.isfinite(alpha_band_arr)
+                                if prep.resampling == "nearest":
+                                    valid &= alpha_band_arr > 0
+                                elif alpha_mode == "ci":
+                                    if vrt_params.get("add_alpha"):
+                                        alpha_dtype = "uint8"
+                                    elif ColorInterp.alpha in meta.colorinterp:
+                                        alpha_dtype = meta.dtypes[
+                                            meta.colorinterp.index(ColorInterp.alpha)
+                                        ]
+                                    elif (
+                                        detail.alpha_band is not None
+                                        and detail.alpha_band - 1 < len(meta.dtypes)
+                                    ):
+                                        alpha_dtype = meta.dtypes[detail.alpha_band - 1]
+                                    else:
+                                        alpha_dtype = "float32"
+
+                                    if alpha_dtype == "uint8":
+                                        valid &= alpha_band_arr >= 127.5
+                                    elif alpha_dtype == "uint16":
+                                        valid &= alpha_band_arr >= 32767.5
+                                    elif alpha_dtype == "int16":
+                                        valid &= alpha_band_arr >= 16383.5
+                                    else:
+                                        valid &= alpha_band_arr > 0.5
+                                else:
+                                    alpha_dtype = (
+                                        meta.dtypes[detail.alpha_band - 1]
+                                        if detail.alpha_band is not None
+                                        and detail.alpha_band - 1 < len(meta.dtypes)
+                                        else "float32"
+                                    )
+                                    if alpha_dtype == "uint16":
+                                        valid &= alpha_band_arr >= 65534.5
+                                    elif alpha_dtype == "uint8":
+                                        valid &= alpha_band_arr >= 254.5
+                                    elif alpha_dtype == "int16":
+                                        valid &= alpha_band_arr >= 32766.5
+                                    else:
+                                        valid &= alpha_band_arr > 0
+                        has_data = bool(np.any(valid))
+                    except RasterioIOError:
+                        raise
+                    except (WarpOperationError, RasterioError):
+                        has_data = False
 
             if has_data:
                 heights = np.full((prep.size, prep.size), prep.fill, dtype="<f4")

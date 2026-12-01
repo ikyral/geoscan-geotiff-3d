@@ -16,6 +16,7 @@ import pytest
 import rasterio
 from httpx import AsyncClient
 from PIL import Image
+from pyproj import Transformer
 from rasterio.enums import ColorInterp, Resampling
 from rasterio.transform import from_origin
 
@@ -731,3 +732,252 @@ def test_binary_routes_openapi_media_types() -> None:
     assert {"X-Terrain-Size", "X-Terrain-Has-Data", "Cache-Control"}.issubset(
         terrain_200["headers"].keys()
     )
+
+
+def _make_terrain_record(path: Path, layer_id: str) -> StoredLayerRecord:
+    detail = inspect_geotiff_header(
+        path=path,
+        layer_id=layer_id,
+        display_name=path.name,
+        relative_path=path.name,
+        source="uploaded",
+        max_pixels=10_000_000,
+    ).model_copy(update={"raster_kind": "dem_elevation"})
+    stat = path.stat()
+    return StoredLayerRecord(
+        detail=detail,
+        source_path=path,
+        cog_path=None,
+        file_size_bytes=stat.st_size,
+        mtime_ns=stat.st_mtime_ns,
+    )
+
+
+@pytest.mark.parametrize("crs_mode", ["wgs84", "epsg3857"])
+def test_terrain_fast_path_matches_warped_vrt(
+    crs_mode: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fast terrain path matches WarpedVRT within 1e-2 m for interior and partial-nodata tiles."""
+    cols, rows = 256, 256
+    xs = np.linspace(0.0, 1.0, cols, dtype=np.float32)
+    ys = np.linspace(0.0, 1.0, rows, dtype=np.float32)
+    dem_grid = 100.0 + 400.0 * xs[None, :] + 300.0 * ys[:, None]
+    dem_grid[:16, :] = np.float32(-9999.0)
+
+    dem_path = tmp_path / f"fast_dem_{crs_mode}.tif"
+    if crs_mode == "wgs84":
+        z = 16
+        lon_mid, lat_mid = 30.255, 60.045
+        _, cx_t, cy_t = _geo_tile_for_point(lon_mid, lat_mid, z)
+        w, s, e, n = _geographic_tile_bounds(z, cx_t, cy_t)
+        px = (e - w) / 64.0 * 1.2
+        transform = from_origin(w - 64.0 * px, n + 64.0 * px, px, px)
+        crs = "EPSG:4326"
+    else:
+        z = 16
+        lon_mid, lat_mid = 30.255, 60.045
+        tr_3857 = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
+        cx_m, cy_m = tr_3857.transform(lon_mid, lat_mid)
+        px_m = 10.0
+        transform = from_origin(cx_m - 128.0 * px_m, cy_m + 128.0 * px_m, px_m, px_m)
+        crs = "EPSG:3857"
+
+    with rasterio.open(
+        dem_path,
+        "w",
+        driver="GTiff",
+        width=cols,
+        height=rows,
+        count=1,
+        dtype="float32",
+        crs=crs,
+        transform=transform,
+        nodata=-9999.0,
+    ) as dst:
+        dst.write(dem_grid, 1)
+
+    record = _make_terrain_record(dem_path, f"fast-{crs_mode}")
+    assert record.detail.bounds_wgs84 is not None
+    lw, ls, le, ln = record.detail.bounds_wgs84
+
+    # Interior all-valid tile and partial-nodata edge tile near north edge
+    interior_z, interior_x, interior_y = _geo_tile_for_point(
+        0.5 * (lw + le), ls + 0.25 * (ln - ls), z
+    )
+    edge_z, edge_x, edge_y = _geo_tile_for_point(0.5 * (lw + le), ln - 0.08 * (ln - ls), z)
+
+    tiler_fast = TileService(cache_size=32)
+    tiler_vrt = TileService(cache_size=32)
+    try:
+        fast_hits: list[bool] = []
+        orig_fast = tiler_fast._try_read_terrain_tile_fast
+
+        def _spy_fast(**kwargs: object) -> tuple[np.ndarray, np.ndarray] | None:
+            res = orig_fast(**kwargs)  # type: ignore[arg-type]
+            fast_hits.append(res is not None)
+            return res
+
+        monkeypatch.setattr(tiler_fast, "_try_read_terrain_tile_fast", _spy_fast)
+        monkeypatch.setattr(tiler_vrt, "_try_read_terrain_tile_fast", lambda **kwargs: None)
+
+        for label, (tz, tx, ty) in (
+            ("interior", (interior_z, interior_x, interior_y)),
+            ("edge", (edge_z, edge_x, edge_y)),
+        ):
+            payload_fast, has_fast = tiler_fast.render_terrain_tile(
+                record=record, z=tz, x=tx, y=ty, size=65, resampling="bilinear", fill=-500.0
+            )
+            payload_vrt, has_vrt = tiler_vrt.render_terrain_tile(
+                record=record, z=tz, x=tx, y=ty, size=65, resampling="bilinear", fill=-500.0
+            )
+            assert fast_hits[-1] is True, f"{crs_mode} {label} tile should use fast path"
+            assert has_fast is True
+            assert has_vrt is True
+
+            grid_fast = np.frombuffer(payload_fast, dtype="<f4").reshape(65, 65)
+            grid_vrt = np.frombuffer(payload_vrt, dtype="<f4").reshape(65, 65)
+            if label == "interior":
+                assert not np.any(grid_fast == -500.0)
+            else:
+                assert np.any(grid_fast == -500.0)
+            assert np.array_equal(grid_fast == -500.0, grid_vrt == -500.0)
+            valid_mask = grid_fast != -500.0
+            assert np.any(valid_mask)
+            assert np.allclose(grid_fast[valid_mask], grid_vrt[valid_mask], rtol=0.0, atol=1e-2)
+    finally:
+        tiler_fast.close()
+        tiler_vrt.close()
+
+
+def test_terrain_fast_path_shifted_alpha_fallback_prevents_spikes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shifted-alpha edge tile falls back to WarpedVRT and prevents 65535 spikes."""
+    shifted_path = tmp_path / "shifted_alpha_edge.tif"
+    elev = np.full((64, 64), 65535, dtype=np.uint16)
+    elev[16:48, 16:48] = 500
+    alpha = np.zeros((64, 64), dtype=np.uint16)
+    alpha[16:48, 16:48] = 65535
+    with rasterio.open(
+        shifted_path,
+        "w",
+        driver="GTiff",
+        width=64,
+        height=64,
+        count=2,
+        dtype="uint16",
+        crs="EPSG:4326",
+        transform=from_origin(30.26, 60.32, 0.0001, 0.0001),
+    ) as dst:
+        dst.write(elev, 1)
+        dst.write(alpha, 2)
+        dst.colorinterp = [ColorInterp.gray, ColorInterp.undefined]
+
+    base_detail = inspect_geotiff_header(
+        path=shifted_path,
+        layer_id="shifted-fast-fallback",
+        display_name="shifted_alpha_edge.tif",
+        relative_path="shifted_alpha_edge.tif",
+        source="uploaded",
+        max_pixels=10_000_000,
+    )
+    shifted_detail = base_detail.model_copy(
+        update={
+            "raster_kind": "dem_elevation",
+            "data_bands": [1],
+            "alpha_band": 2,
+        }
+    )
+    stat = shifted_path.stat()
+    shifted_rec = StoredLayerRecord(
+        detail=shifted_detail,
+        source_path=shifted_path,
+        cog_path=None,
+        file_size_bytes=stat.st_size,
+        mtime_ns=stat.st_mtime_ns,
+    )
+    assert shifted_detail.bounds_wgs84 is not None
+    tz, tx, ty = _geo_tile_for_point(
+        0.5 * (shifted_detail.bounds_wgs84[0] + shifted_detail.bounds_wgs84[2]),
+        0.5 * (shifted_detail.bounds_wgs84[1] + shifted_detail.bounds_wgs84[3]),
+        14,
+    )
+    tiler = TileService(cache_size=16)
+    try:
+        fast_results: list[object] = []
+        orig_fast = tiler._try_read_terrain_tile_fast
+
+        def _spy_fast(**kwargs: object) -> tuple[np.ndarray, np.ndarray] | None:
+            res = orig_fast(**kwargs)  # type: ignore[arg-type]
+            fast_results.append(res)
+            return res
+
+        monkeypatch.setattr(tiler, "_try_read_terrain_tile_fast", _spy_fast)
+        payload, has_data = tiler.render_terrain_tile(
+            record=shifted_rec, z=tz, x=tx, y=ty, size=65, resampling="bilinear", fill=-50.0
+        )
+        assert len(fast_results) == 1
+        assert fast_results[0] is None
+        assert has_data is True
+        grid = np.frombuffer(payload, dtype="<f4").reshape(65, 65)
+        assert np.any(grid == -50.0)
+        valid = grid[grid != -50.0]
+        assert valid.size > 0
+        assert np.allclose(valid, 500.0, atol=1e-2)
+    finally:
+        tiler.close()
+
+
+def test_terrain_fast_path_oob_returns_flat_fill_without_read(
+    synthetic_float32_dem: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OOB terrain fast path returns flat fill without reading raster blocks."""
+    record = _make_terrain_record(synthetic_float32_dem, "fast-oob")
+    assert record.detail.bounds_wgs84 is not None
+    # Widen bounds_wgs84 slightly so prepare_terrain_request does not short-circuit oob_flat,
+    # ensuring _try_read_terrain_tile_fast handles the pixel-space OOB check directly.
+    lw, ls, le, ln = record.detail.bounds_wgs84
+    widened_rec = StoredLayerRecord(
+        detail=record.detail.model_copy(
+            update={"bounds_wgs84": [lw - 0.1, ls - 0.1, le + 0.1, ln + 0.1]}
+        ),
+        source_path=record.source_path,
+        cog_path=record.cog_path,
+        file_size_bytes=record.file_size_bytes,
+        mtime_ns=record.mtime_ns,
+    )
+    oob_z, oob_x, oob_y = _geo_tile_for_point(lw - 0.05, ls - 0.05, 16)
+
+    tiler = TileService(cache_size=16)
+    try:
+        orig_get_ds = tiler._get_dataset
+
+        def _no_read_ds(*args: object, **kwargs: object) -> object:
+            ds = orig_get_ds(*args, **kwargs)  # type: ignore[arg-type]
+
+            def _fail_read(*_a: object, **_kw: object) -> object:
+                raise AssertionError("unexpected ds.read")
+
+            monkeypatch.setattr(ds, "read", _fail_read)
+            return ds
+
+        monkeypatch.setattr(tiler, "_get_dataset", _no_read_ds)
+        payload, has_data = tiler.render_terrain_tile(
+            record=widened_rec,
+            z=oob_z,
+            x=oob_x,
+            y=oob_y,
+            size=33,
+            resampling="bilinear",
+            fill=-77.5,
+        )
+        assert has_data is False
+        arr = np.frombuffer(payload, dtype="<f4")
+        assert arr.shape == (33 * 33,)
+        assert np.all(arr == -77.5)
+    finally:
+        tiler.close()
