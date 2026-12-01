@@ -252,3 +252,22 @@ TCI на z13 стал медленнее на 0,9 мс в медиане, p90 в
 - При DEM поверх мирового рельефа тайл, для которого Terrarium не ответил, рисуется плоским, и Cesium его кэширует. Правильнее отклонять такой тайл: Cesium сам возьмёт рельеф родителя. Но тогда каждая ошибка внешнего сервиса попадёт в предупреждение «сервер не отдал тайлы», хотя оно говорит про наш сервер. Нужно решить, что показывать пользователю.
 - Отдаление камеры не ограничено (так по умолчанию в Cesium). Быстрой прокруткой глобус можно увести в точку, и экран станет чёрным. Лечится одной настройкой `maximumZoomDistance`.
 - FPS при вращении после слияния не перемеряли.
+
+## Финальная перепроверка на ветке PR (`feat/map-compass`, 2026-12-01)
+
+Бэкенд запущен локально на наборе из `tiff/` с чистым временным хранилищем и холодным кэшем. API ответил через `0,92 с`, все 10 слоёв перешли в `ready` за `1,55 с`, холодный первый тайл — `9,5–49,4 мс` (медиана `19,3 мс`), тайл высот (`65×65 float32`) — `5,0–18,7 мс`.
+
+| Файл | Тип | Сложность | Итог |
+|---|---|---|---|
+| `image/4_chanels_8_bit/P122_1805_Banjaluka_ortho-2-14.tif` | `rgb_ortho` | simple | ✅ |
+| `image/4_chanels_8_bit/3bands.tif` | `rgb_ortho` | simple | ✅ |
+| `image/2_chanels_16_bit/Thermal_Gray.tif` | `single_band_continuous` (`thermal`) | medium | ✅ |
+| `elevation/111.tif` | `dem_elevation` | medium | ✅ |
+| `elevation/Luchanovo_p3_DEM_elev.tif` | `dem_elevation` | medium | ✅ |
+| `elevation/mong_50cm_DEM-1-0.tif` | `dem_elevation` | medium | ✅ |
+| `elevation/P376_2207_MagadanNatalka_DEM-1-8.tif` | `dem_elevation` | medium | ✅ |
+| `image/4_chanels_16_bit/15 квартал 10 выдел ОРТО CIR.tif` | `multispectral` | complex | ✅ |
+| `image/multu_chanels/Micasence_REDEDGE.tif` | `multispectral` | complex | ✅ |
+| `image/multu_chanels/Sequoia_Sample_GEOTIFF_01.tif` | `multispectral` | complex | ✅ |
+
+Стресс-тест на 31 синтетическом файле (повторять не требовалось): 31 файл, 0 падений, ограничения в README.
