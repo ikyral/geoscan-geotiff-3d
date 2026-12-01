@@ -1,7 +1,7 @@
 .facts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px 12px;
+  gap: var(--sp-2) var(--sp-3);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -31,9 +31,9 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 4px;
-  padding-left: 24px;
+  gap: var(--sp-3);
+  margin-top: var(--sp-1);
+  padding-left: var(--sp-5);
   font-size: var(--step--1);
 }
 
@@ -50,7 +50,7 @@
 .steps {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--sp-3);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -76,12 +76,12 @@
 }
 
 .stepNo::before {
-  border: 2px solid var(--rule-strong);
-  background: var(--paper);
+  border: 2px solid var(--field-border);
+  background: var(--sheet);
 }
 
 .stepYes::before {
-  background: var(--accent);
+  background: var(--accent-ink);
 }
 
 .question {
@@ -109,7 +109,7 @@
   flex-direction: row;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--sp-2);
   font-size: var(--step-1);
   font-weight: 600;
 }
@@ -120,10 +120,10 @@
   left: calc(var(--rail-x) - 24px - 6px);
   width: 14px;
   height: 14px;
-  background: var(--accent);
+  background: var(--accent-ink);
   box-shadow:
-    0 0 0 3px var(--paper),
-    0 0 0 4px var(--accent);
+    0 0 0 3px var(--sheet),
+    0 0 0 4px var(--accent-ink);
 }
 
 .verdictTier {
@@ -135,9 +135,9 @@
 .extras {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-1);
   margin: 0;
-  padding: 8px 0 0;
+  padding: var(--sp-2) 0 0;
   border-top: 1px solid var(--rule);
   list-style: none;
   font-size: var(--step--1);
@@ -147,8 +147,8 @@
 .scale {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px;
-  margin: 4px 0 0;
+  gap: var(--sp-1);
+  margin: var(--sp-1) 0 0;
   padding: 0 0 0 64px;
   list-style: none;
   font-size: var(--step--1);
@@ -157,8 +157,10 @@
 
 .kind {
   position: relative;
-  padding: 6px 8px;
-  background: var(--sheet);
+  padding: var(--sp-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+  background: var(--paper);
   color: var(--ink-soft);
   hyphens: auto;
 }

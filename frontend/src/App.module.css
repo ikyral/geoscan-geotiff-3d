@@ -10,22 +10,52 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-right: 1px solid var(--rule-strong);
-  background: var(--paper);
+  border-right: 1px solid var(--rule);
+  background: var(--sheet);
 }
 
 .brand {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--rule-strong);
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--rule);
+}
+
+.logo {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+/* The PNG has its own white background: on a plate it reads as a tile in both themes. */
+.logoPlate {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 2px;
+  border: 1px solid var(--logo-plate-border);
+  border-radius: var(--radius-control);
+  background: var(--logo-plate);
+}
+
+.logoPlate img {
+  display: block;
+  width: 28px;
+  height: 28px;
 }
 
 .wordmark {
   font-size: var(--step-1);
   font-weight: 650;
+}
+
+/* The label names the theme this switch turns on: the pressed state has to be visible, too. */
+.themeToggle[aria-pressed="true"],
+.themeToggle[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: var(--accent-ink);
+  background: var(--accent-soft);
 }
 
 .sidebarScroll {
@@ -37,8 +67,8 @@
 .footer {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 16px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4) var(--sp-3);
   border-top: 1px solid var(--rule);
   font-size: var(--step--1);
   color: var(--ink-soft);
@@ -47,14 +77,14 @@
 .status {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .statusDot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--ok);
   flex-shrink: 0;
 }
 
@@ -65,7 +95,7 @@
 .mockToggle {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   cursor: pointer;
 }
 
@@ -74,12 +104,12 @@
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
-  border-left: 1px solid var(--rule-strong);
-  background: var(--paper);
+  border-left: 1px solid var(--rule);
+  background: var(--sheet);
 }
 
 .inspectorHeader {
-  padding: 16px 16px 12px;
+  padding: var(--sp-4) var(--sp-4) var(--sp-3);
   border-bottom: 1px solid var(--rule);
 }
 
@@ -92,7 +122,7 @@
 }
 
 .inspectorPath {
-  margin: 4px 0 0;
+  margin: var(--sp-1) 0 0;
   font-size: var(--step--1);
   color: var(--ink-faint);
   overflow-wrap: anywhere;
@@ -112,14 +142,14 @@
   place-items: center;
   margin: 0;
   /* The globe area is dark in both themes: a theme token would vanish in one of them. */
-  color: #b3b3b3;
+  color: var(--on-space);
   font-size: var(--step-0);
 }
 
 .placeholder {
   margin: 0;
   overflow-wrap: anywhere;
-  padding: 16px;
+  padding: var(--sp-4);
   font-size: var(--step-0);
   color: var(--ink-soft);
 }
@@ -128,8 +158,8 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
-  padding: 10px 16px;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--brick);
   background: var(--brick-tint);
   color: var(--brick);
@@ -145,12 +175,12 @@
 .bannerActions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   flex-shrink: 0;
 }
 
 .bannerClose {
-  padding: 0 4px;
+  padding: 0 var(--sp-1);
   border: 0;
   background: none;
   color: inherit;
@@ -185,7 +215,7 @@
     width: min(340px, 92vw);
     z-index: 10;
     display: none;
-    border-left: 1px solid var(--rule-strong);
+    border-left: 1px solid var(--rule);
   }
 
   .inspector.inspectorOpen {
@@ -198,13 +228,13 @@
     top: 52px;
     right: 12px;
     z-index: 3;
-    border-color: var(--rule-strong);
+    border-color: var(--field-border);
   }
 
   .inspector .inspectorClose {
     display: inline-flex;
     align-self: flex-end;
-    margin: 10px 12px 0;
+    margin: var(--sp-3) var(--sp-3) 0;
   }
 }
 
@@ -220,6 +250,6 @@
 
   .sidebar {
     border-right: 0;
-    border-top: 1px solid var(--rule-strong);
+    border-top: 1px solid var(--rule);
   }
 }

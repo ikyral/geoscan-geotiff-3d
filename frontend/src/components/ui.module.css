@@ -1,9 +1,9 @@
-/* Panels are split by hairline rules, not boxed into cards. */
+/* Panels are split by 1 px rules, not boxed into cards. */
 .section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px 16px;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-4);
   border-bottom: 1px solid var(--rule);
 }
 
@@ -11,7 +11,7 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .sectionTitle {
@@ -23,7 +23,7 @@
 }
 
 .subTitle {
-  margin: 4px 0 0;
+  margin: var(--sp-1) 0 0;
   font-size: var(--step-0);
   font-weight: 600;
   color: var(--ink);
@@ -49,11 +49,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border-radius: 4px;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--radius-control);
   border: 1px solid var(--field-border);
-  background: var(--sheet);
+  background: var(--paper);
   color: var(--ink);
   font-size: var(--step--1);
   line-height: 1.3;
@@ -63,6 +63,12 @@
 
 .btn:hover:not(:disabled) {
   border-color: var(--ink);
+  background: var(--accent-soft);
+}
+
+.btn:active:not(:disabled) {
+  border-color: var(--accent-ink);
+  background: var(--rule);
 }
 
 .btn:disabled {
@@ -82,17 +88,24 @@
   border-color: var(--accent-hover);
 }
 
+.btnPrimary:active:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-ink);
+}
+
 .btnDanger {
   color: var(--brick);
 }
 
 .btnDanger:hover:not(:disabled) {
   border-color: var(--brick);
+  background: var(--brick-tint);
 }
 
 .btnActive,
 .btnActive:hover:not(:disabled) {
   border-color: var(--accent-ink);
+  background: var(--accent-soft);
   font-weight: 600;
 }
 
@@ -108,7 +121,7 @@
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-1);
   min-width: 0;
   font-size: var(--step--1);
   color: var(--ink-soft);
@@ -118,12 +131,23 @@
 .select {
   width: 100%;
   min-width: 0;
-  padding: 5px 8px;
-  border-radius: 3px;
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--radius-control);
   border: 1px solid var(--field-border);
-  background: var(--sheet);
+  background: var(--paper);
   color: var(--ink);
   font-size: var(--step--1);
+}
+
+.input:hover:not(:disabled):not(:focus-visible),
+.select:hover:not(:disabled):not(:focus-visible) {
+  border-color: var(--ink-soft);
+}
+
+.input:disabled,
+.select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .input::placeholder {
@@ -153,7 +177,7 @@
 .rangeHeader {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .rangeValue {
@@ -164,7 +188,7 @@
 .checkbox {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   font-size: var(--step--1);
   color: var(--ink);
   cursor: pointer;
@@ -174,13 +198,13 @@
 .segmented {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 14px;
+  gap: 2px var(--sp-4);
   border-bottom: 1px solid var(--rule);
 }
 
 .segment {
   margin-bottom: -1px;
-  padding: 4px 0 6px;
+  padding: var(--sp-1) 0 var(--sp-2);
   border: 0;
   border-bottom: 2px solid transparent;
   background: none;
@@ -195,7 +219,7 @@
 
 .segmentActive,
 .segmentActive:hover {
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--accent-ink);
   color: var(--ink);
   font-weight: 600;
 }
