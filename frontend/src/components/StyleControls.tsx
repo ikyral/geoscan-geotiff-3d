@@ -16,7 +16,12 @@ import {
 } from "../utils/colormap";
 import { formatNumber, formatPercent } from "../utils/format";
 import { isTerrainCapable } from "../utils/terrainHelpers";
-import { buildQuickPresets, percentileRescale, validateExpression } from "../utils/spectral";
+import {
+  buildQuickPresets,
+  percentileRescale,
+  stretchRange,
+  validateExpression,
+} from "../utils/spectral";
 import styles from "./StyleControls.module.css";
 import ui from "./ui.module.css";
 
@@ -67,6 +72,13 @@ export function StyleControls({
   onTerrainExaggerationChange,
 }: StyleControlsProps) {
   const [draft, setDraft] = useState<RenderParams>(params);
+  // Parameters changed from outside (reset by the workspace) replace the draft;
+  // otherwise the debounce below would write the stale draft back over them.
+  const [seenParams, setSeenParams] = useState<RenderParams>(params);
+  if (params !== seenParams) {
+    setSeenParams(params);
+    setDraft(params);
+  }
   const [resetSeq, setResetSeq] = useState(0);
   const onChangeRef = useRef(onChange);
   const pendingRef = useRef<RenderParams | null>(null);
@@ -277,6 +289,25 @@ function ContinuousControls({
   // No colormap in params means the tiler renders grayscale, so nothing is shown as selected.
   const stops = colormaps.find((c) => c.id === draft.colormap)?.stops;
 
+  // An all-nodata file has min = max = 0: the range editor would greet the user with
+  // "«от» must be less than «до»" for something they never typed.
+  if (stat && stat.valid_percent === 0) {
+    return (
+      <p className={ui.hint}>
+        В файле нет данных: все пиксели равны пустому значению ({detail.nodata ?? "nodata"}). На
+        глобусе показан только контур экстента: по нему видно, куда легла привязка.
+      </p>
+    );
+  }
+  if (stat && stat.max <= stat.min) {
+    return (
+      <p className={ui.hint}>
+        Все пиксели слоя имеют одно значение ({formatNumber(stat.min)}
+        {unit ? ` ${unit}` : ""}), растягивать по цветам нечего.
+      </p>
+    );
+  }
+
   return (
     <>
       <ColormapPicker
@@ -289,7 +320,7 @@ function ContinuousControls({
         range={range as [number, number]}
         unit={unit}
         autoLabel="Авто"
-        autoRange={stat ? [stat.p2, stat.p98] : null}
+        autoRange={stat ? stretchRange(stat) : null}
         resetSeq={resetSeq}
         onChange={(next) => update({ rescale: formatRescale([next]) })}
       />

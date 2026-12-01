@@ -6,8 +6,11 @@ import {
   Cartographic,
   Color,
   EllipsoidTerrainProvider,
+  type Entity,
   HeadingPitchRange,
+  LabelStyle,
   ImageryLayer,
+  OpenStreetMapImageryProvider,
   Math as CesiumMath,
   NeverTileDiscardPolicy,
   Rectangle,
@@ -19,12 +22,13 @@ import {
   TextureMagnificationFilter,
   TextureMinificationFilter,
   UrlTemplateImageryProvider,
+  VerticalOrigin,
   Viewer,
   type ImageryProvider,
 } from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 
-import { apiClient } from "../api/client";
+import { apiClient, describeError, isAbortError } from "../api/client";
 import type { LayerDetail, LayerSummary, PointQueryResponse, RenderParams } from "../types/api";
 import {
   computeDemElevationStats,
@@ -44,6 +48,7 @@ import {
   renderMockTerrainTile,
   renderMockTile,
 } from "../utils/mockTiles";
+import type { Theme } from "../utils/theme";
 import { buildTerrainTileUrlTemplate, buildTileUrlTemplate } from "../utils/tileUrl";
 import {
   collectLocalDemPreloadUrls,
@@ -60,6 +65,8 @@ export interface GlobeLayerState {
   visible: boolean;
   opacity: number;
   params: RenderParams;
+  /** Loaded from demo data: tiles are painted in the browser, never requested from the server. */
+  mock: boolean;
 }
 
 export interface FlyTarget {
@@ -69,6 +76,22 @@ export interface FlyTarget {
   oblique?: boolean;
 }
 
+/** A footprint frame on the globe: the selected layer, or a layer with no valid pixels. */
+export interface GlobeOutline {
+  id: string;
+  bounds: [number, number, number, number];
+  /** The file holds only NoData: the frame is all there is to show, so it gets a caption. */
+  empty: boolean;
+}
+
+/** A DEM shown as the globe surface. */
+export interface GlobeTerrain {
+  layer: LayerDetail;
+  exaggeration: number;
+  /** Demo data: heights are drawn in the browser instead of fetched. */
+  mock: boolean;
+}
+
 interface GlobeViewerProps {
   /** Ordered stack: index 0 is drawn on top. */
   layers: GlobeLayerState[];
@@ -76,6 +99,9 @@ interface GlobeViewerProps {
   apiBaseUrl?: string;
   mockMode: boolean;
   colormaps: Record<string, string[]>;
+  outlines?: GlobeOutline[];
+  /** Picks the default basemap: OSM for light, dimmed OSM for dark. */
+  theme?: Theme;
   globalTerrain?: boolean;
   terrainLayerId?: string | null;
   terrainLayer?: LayerDetail | null;
@@ -85,7 +111,7 @@ interface GlobeViewerProps {
   onTerrainExaggerationChange?: (value: number) => void;
 }
 
-type BasemapId = "esri-satellite" | "osm" | "carto-light" | "carto-dark";
+type BasemapId = "esri-satellite" | "osm" | "topo" | "osm-dim";
 
 /** Failed tile counts are pushed to React at most this often, not once per tile. */
 const TILE_ERROR_FLUSH_MS = 300;
@@ -97,10 +123,44 @@ const RETIRE_FALLBACK_MS = 4000;
 const PRELOAD_DEBOUNCE_MS = 400;
 
 const OSM_CREDIT = "© участники OpenStreetMap";
-const CARTO_CREDIT = `${OSM_CREDIT} © CARTO`;
 const ESRI_CREDIT = "Esri, Maxar, Earthstar Geographics";
 
-const BASEMAPS: Array<{ id: BasemapId; label: string; create: () => ImageryProvider }> = [
+const createOsm = () =>
+  new OpenStreetMapImageryProvider({
+    url: "https://tile.openstreetmap.org/",
+    maximumLevel: 19,
+    credit: OSM_CREDIT,
+  });
+
+/**
+ * Only basemaps that need no API key: checked on 2026-12-01, Carto (light_all, dark_all) answers
+ * HTTP 200 with an "API KEY REQUIRED" placeholder tile. The dark variant is OSM dimmed by Cesium
+ * itself, so the dark theme does not depend on another server.
+ */
+const BASEMAPS: Array<{
+  id: BasemapId;
+  label: string;
+  create: () => ImageryProvider;
+  options?: ConstructorParameters<typeof ImageryLayer>[1];
+}> = [
+  { id: "osm", label: "OpenStreetMap", create: createOsm },
+  {
+    id: "topo",
+    label: "Топографическая",
+    create: () =>
+      new UrlTemplateImageryProvider({
+        url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+        subdomains: ["a", "b", "c"],
+        maximumLevel: 17,
+        credit: `${OSM_CREDIT}, SRTM © OpenTopoMap (CC-BY-SA)`,
+      }),
+  },
+  {
+    id: "osm-dim",
+    label: "OpenStreetMap, приглушённая",
+    create: createOsm,
+    options: { brightness: 0.45, contrast: 1.2, saturation: 0.25, gamma: 1.1 },
+  },
   {
     id: "esri-satellite",
     label: "Спутник (Esri)",
@@ -109,41 +169,6 @@ const BASEMAPS: Array<{ id: BasemapId; label: string; create: () => ImageryProvi
         url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         maximumLevel: 19,
         credit: ESRI_CREDIT,
-        hasAlphaChannel: false,
-      }),
-  },
-  {
-    id: "osm",
-    label: "OpenStreetMap",
-    create: () =>
-      new UrlTemplateImageryProvider({
-        url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-        maximumLevel: 19,
-        credit: OSM_CREDIT,
-        hasAlphaChannel: false,
-      }),
-  },
-  {
-    id: "carto-light",
-    label: "Carto, светлая",
-    create: () =>
-      new UrlTemplateImageryProvider({
-        url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
-        subdomains: ["a", "b", "c", "d"],
-        maximumLevel: 19,
-        credit: CARTO_CREDIT,
-        hasAlphaChannel: false,
-      }),
-  },
-  {
-    id: "carto-dark",
-    label: "Carto, тёмная",
-    create: () =>
-      new UrlTemplateImageryProvider({
-        url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-        subdomains: ["a", "b", "c", "d"],
-        maximumLevel: 19,
-        credit: CARTO_CREDIT,
         hasAlphaChannel: false,
       }),
   },
@@ -196,15 +221,23 @@ function parseNodata(nodata: number | string | null | undefined): number | null 
   return null;
 }
 
+/** Esc typed into a form field belongs to that field, not to the overlays. */
+function isTypingTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName))
+  );
+}
+
 function createLayerProvider(
-  { layer, params }: GlobeLayerState,
+  { layer, params, mock }: GlobeLayerState,
   tileUrl: string,
-  mockMode: boolean,
   colormapsRef: { current: Record<string, string[]> },
 ): UrlTemplateImageryProvider {
   const [west, south, east, north] = layer.bounds_wgs84 ?? [-180, -90, 180, 90];
+  // Demo tiles are painted in the browser: no content negotiation for them.
   const url =
-    !mockMode && layer.raster_kind !== "categorical"
+    !mock && layer.raster_kind !== "categorical"
       ? new Resource({
           url: tileUrl,
           headers: { Accept: "image/webp,image/png,*/*" },
@@ -217,7 +250,7 @@ function createLayerProvider(
     maximumLevel: Math.min(24, layer.max_zoom),
     tileDiscardPolicy: new NeverTileDiscardPolicy(),
   });
-  if (mockMode) {
+  if (mock) {
     // No tiler in mock mode: draw tiles procedurally instead of fetching the URL template.
     provider.requestImage = (x, y, level) => {
       const rect = provider.tilingScheme.tileXYToRectangle(x, y, level);
@@ -242,6 +275,8 @@ export const GlobeViewer = memo(function GlobeViewer({
   apiBaseUrl = "",
   mockMode,
   colormaps,
+  outlines = [],
+  theme = "light",
   globalTerrain = false,
   terrainLayerId,
   terrainLayer = null,
@@ -277,7 +312,9 @@ export const GlobeViewer = memo(function GlobeViewer({
   /** Old imagery kept under its replacement so a style change does not blank the layer. */
   const retiringRef = useRef<Array<{ imagery: ImageryLayer; replacement: ImageryLayer }>>([]);
   const retireTimerRef = useRef<number | null>(null);
-  const [basemap, setBasemap] = useState<BasemapId>("esri-satellite");
+  // Only an explicit pick of the viewer is kept: a theme change moves just the default.
+  const [manualBasemap, setManualBasemap] = useState<BasemapId | null>(null);
+  const basemap: BasemapId = manualBasemap ?? (theme === "dark" ? "osm-dim" : "osm");
   const [isOblique, setIsOblique] = useState(false);
   const [hud, setHud] = useState<HudState | null>(null);
   // A boolean, not the queue length: React then skips the per-frame updates while tiles load.
@@ -285,6 +322,8 @@ export const GlobeViewer = memo(function GlobeViewer({
   const [tileErrors, setTileErrors] = useState<Record<string, number>>({});
   const tileErrorCountsRef = useRef<Record<string, number>>({});
   const tileErrorTimerRef = useRef<number | null>(null);
+  /** Warnings the user closed: they stay closed until the layer gets new render parameters. */
+  const dismissedTileErrorsRef = useRef<Set<string>>(new Set());
   const unmountedRef = useRef(false);
 
   const setTileErrorCount = (id: string, count: number | null) => {
@@ -443,11 +482,21 @@ export const GlobeViewer = memo(function GlobeViewer({
         }
       })
       .catch((err: unknown) => {
-        if (seq === querySeqRef.current) {
-          const message = err instanceof Error ? err.message : "Ошибка запроса значения";
+        if (seq === querySeqRef.current && !isAbortError(err)) {
+          const message = describeError(err, "Не удалось получить значение в точке");
           setHud((prev) => prev && { ...prev, loading: false, error: message });
         }
       });
+  };
+
+  /** Keyboard route to the point query: Enter asks for the value under the screen center. */
+  const onGlobeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.target !== event.currentTarget) return;
+    const canvas = viewerRef.current?.scene.canvas;
+    if (!canvas) return;
+    event.preventDefault();
+    handleClickRef.current(new Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2));
   };
 
   useEffect(() => {
@@ -497,7 +546,7 @@ export const GlobeViewer = memo(function GlobeViewer({
       msaaSamples: 1,
     });
     viewerRef.current = viewer;
-    viewer.scene.backgroundColor = Color.fromCssColorString("#0d1210");
+    viewer.scene.backgroundColor = Color.fromCssColorString("#000000");
     viewer.scene.globe.showGroundAtmosphere = false;
     viewer.scene.globe.maximumScreenSpaceError = 2.0;
     viewer.scene.globe.tileCacheSize = 256;
@@ -518,6 +567,14 @@ export const GlobeViewer = memo(function GlobeViewer({
     // Cesium has no localization: translate the only visible caption of the credit bar.
     const expandLink = viewer.bottomContainer.querySelector(".cesium-credit-expand-link");
     if (expandLink) expandLink.textContent = "Источники данных";
+    // The engine logo is an image link without alt text: a screen reader would read nothing.
+    // It appears with the first frame, not with the viewer.
+    const removeLogoLabel = viewer.scene.postRender.addEventListener(() => {
+      const logo = viewer.bottomContainer.querySelector(".cesium-credit-logoContainer a");
+      if (!logo) return;
+      logo.setAttribute("aria-label", "CesiumJS, движок глобуса");
+      removeLogoLabel();
+    });
 
     const handler = new ScreenSpaceEventHandler(viewer.scene.canvas);
     handler.setInputAction(
@@ -537,6 +594,7 @@ export const GlobeViewer = memo(function GlobeViewer({
     const registry = imageryMapRef.current;
     const localDemCache = localDemCacheRef.current;
     return () => {
+      // The answer would land in an unmounted component: let the server stop reading.
       unmountedRef.current = true;
       pointAbortRef.current?.abort();
       pointAbortRef.current = null;
@@ -553,6 +611,7 @@ export const GlobeViewer = memo(function GlobeViewer({
       retiringRef.current = [];
       removeCameraListener();
       removeProgressListener();
+      removeLogoLabel();
       handler.destroy();
       registry.clear();
       basemapLayerRef.current = null;
@@ -586,7 +645,7 @@ export const GlobeViewer = memo(function GlobeViewer({
     if (basemapLayerRef.current) {
       viewer.imageryLayers.remove(basemapLayerRef.current, true);
     }
-    const imagery = new ImageryLayer(config.create());
+    const imagery = new ImageryLayer(config.create(), config.options);
     viewer.imageryLayers.add(imagery, 0);
     basemapLayerRef.current = imagery;
     viewer.scene.requestRender();
@@ -619,7 +678,11 @@ export const GlobeViewer = memo(function GlobeViewer({
     for (const entry of renderable) {
       const { layer, visible, opacity, params } = entry;
       const tileUrl = buildTileUrlTemplate(layer.id, params, apiBaseUrl);
-      const key = mockMode ? `mock|${tileUrl}|${colormapsVersion}` : tileUrl;
+      // New bounds (the file was re-read after a rescan) need a new provider rectangle too.
+      const boundsKey = (layer.bounds_wgs84 ?? []).join(",");
+      const key = entry.mock
+        ? `mock|${tileUrl}|${colormapsVersion}|${boundsKey}`
+        : `${tileUrl}|${boundsKey}`;
       const current = registry.get(layer.id);
 
       if (current && current.key === key) {
@@ -637,17 +700,14 @@ export const GlobeViewer = memo(function GlobeViewer({
       if (!current && !visible) continue;
 
       const categorical = layer.raster_kind === "categorical";
-      const imagery = new ImageryLayer(
-        createLayerProvider(entry, tileUrl, mockMode, colormapsRef),
-        {
-          alpha: opacity,
-          show: visible,
-          ...(categorical && {
-            magnificationFilter: TextureMagnificationFilter.NEAREST,
-            minificationFilter: TextureMinificationFilter.NEAREST,
-          }),
-        },
-      );
+      const imagery = new ImageryLayer(createLayerProvider(entry, tileUrl, colormapsRef), {
+        alpha: opacity,
+        show: visible,
+        ...(categorical && {
+          magnificationFilter: TextureMagnificationFilter.NEAREST,
+          minificationFilter: TextureMinificationFilter.NEAREST,
+        }),
+      });
       collection.add(imagery);
       registry.set(layer.id, { imagery, key });
       changed = true;
@@ -674,10 +734,12 @@ export const GlobeViewer = memo(function GlobeViewer({
       }
       // New render parameters may fix the problem: count failures of this provider afresh.
       setTileErrorCountRef.current(layer.id, null);
+      dismissedTileErrorsRef.current.delete(layer.id);
       let failed = 0;
       imagery.imageryProvider.errorEvent.addEventListener(() => {
         // Late answers for a replaced or removed layer must not resurrect its warning.
         if (registry.get(layer.id)?.imagery !== imagery) return;
+        if (dismissedTileErrorsRef.current.has(layer.id)) return;
         failed += 1;
         setTileErrorCountRef.current(layer.id, failed);
       });
@@ -726,6 +788,66 @@ export const GlobeViewer = memo(function GlobeViewer({
     // Opacity, visibility and order changes do not trigger a frame by themselves.
     if (changed) viewer.scene.requestRender();
   }, [layers, apiBaseUrl, mockMode, colormapsVersion, flushRetiring]);
+
+  const outlineKey = outlines
+    .map((o) => `${o.id}:${o.empty ? 1 : 0}:${o.bounds.join(",")}`)
+    .join("|");
+  const outlinesRef = useRef(outlines);
+  outlinesRef.current = outlines;
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) return;
+    const added: Entity[] = [];
+    for (const { bounds, empty } of outlinesRef.current) {
+      const [west, south, east, north] = bounds;
+      const color = Color.fromCssColorString(empty ? "#e0452b" : "#f26b1d");
+      added.push(
+        viewer.entities.add({
+          polyline: {
+            positions: Cartesian3.fromDegreesArray([
+              west,
+              south,
+              east,
+              south,
+              east,
+              north,
+              west,
+              north,
+              west,
+              south,
+            ]),
+            width: empty ? 3 : 2,
+            material: color,
+            clampToGround: true,
+          },
+        }),
+      );
+      if (empty) {
+        added.push(
+          viewer.entities.add({
+            position: Cartesian3.fromDegrees((west + east) / 2, (south + north) / 2),
+            label: {
+              text: "Нет данных: только экстент",
+              font: "600 14px Golos Text Variable, sans-serif",
+              fillColor: Color.WHITE,
+              outlineColor: Color.BLACK,
+              outlineWidth: 3,
+              style: LabelStyle.FILL_AND_OUTLINE,
+              verticalOrigin: VerticalOrigin.BOTTOM,
+              pixelOffset: new Cartesian2(0, -10),
+              disableDepthTestDistance: Number.POSITIVE_INFINITY,
+            },
+          }),
+        );
+      }
+    }
+    viewer.scene.requestRender();
+    return () => {
+      if (viewer.isDestroyed()) return;
+      for (const entity of added) viewer.entities.remove(entity);
+      viewer.scene.requestRender();
+    };
+  }, [outlineKey]);
 
   const cancelBackgroundPreload = useCallback(() => {
     if (preloadTimerRef.current !== null) {
@@ -918,9 +1040,12 @@ export const GlobeViewer = memo(function GlobeViewer({
       let removeListener: (() => void) | undefined;
       const errorKey = hasLocalTerrain && activeTerrain ? `terrain:${activeTerrain.id}` : null;
       if (errorKey) {
+        // A new provider (another DEM, new nodata) counts its failures afresh.
         setTileErrorCountRef.current(errorKey, null);
+        dismissedTileErrorsRef.current.delete(errorKey);
         let failed = 0;
         removeListener = provider.errorEvent.addEventListener(() => {
+          if (dismissedTileErrorsRef.current.has(errorKey)) return;
           failed += 1;
           setTileErrorCountRef.current(errorKey, failed);
         });
@@ -1162,7 +1287,14 @@ export const GlobeViewer = memo(function GlobeViewer({
 
   return (
     <div className={styles.root}>
-      <div ref={containerRef} className={styles.canvas} />
+      <div
+        ref={containerRef}
+        className={styles.canvas}
+        tabIndex={0}
+        role="application"
+        aria-label="3D-глобус. Enter: значение в точке в центре экрана"
+        onKeyDown={onGlobeKeyDown}
+      />
 
       <div className={styles.topBar}>
         <label className={styles.basemap}>
@@ -1170,7 +1302,7 @@ export const GlobeViewer = memo(function GlobeViewer({
           <select
             className={ui.select}
             value={basemap}
-            onChange={(e) => setBasemap(e.target.value as BasemapId)}
+            onChange={(e) => setManualBasemap(e.target.value as BasemapId)}
           >
             {BASEMAPS.map((item) => (
               <option key={item.id} value={item.id}>
@@ -1260,7 +1392,10 @@ export const GlobeViewer = memo(function GlobeViewer({
                 type="button"
                 className={ui.iconBtn}
                 aria-label="Скрыть предупреждение"
-                onClick={() => setTileErrorCount(id, null)}
+                onClick={() => {
+                  dismissedTileErrorsRef.current.add(id);
+                  setTileErrorCount(id, null);
+                }}
               >
                 ×
               </button>
@@ -1270,7 +1405,7 @@ export const GlobeViewer = memo(function GlobeViewer({
         {tilesLoading && <span className={styles.tilesBadge}>Загружаю тайлы…</span>}
       </div>
 
-      {hud && <PointHud hud={hud} onClose={closeHud} />}
+      {hud && <PointHud hud={hud} onClose={closeHud} returnFocus={containerRef} />}
     </div>
   );
 });
@@ -1281,14 +1416,31 @@ function bandName(key: string): string {
   return match ? `Канал ${match[1]}` : key;
 }
 
-function PointHud({ hud, onClose }: { hud: HudState; onClose: () => void }) {
+function PointHud({
+  hud,
+  onClose,
+  returnFocus,
+}: {
+  hud: HudState;
+  onClose: () => void;
+  returnFocus: { current: HTMLElement | null };
+}) {
+  const rootRef = useRef<HTMLElement | null>(null);
+  // Closing from the keyboard must not drop focus onto <body>: go back to the globe.
+  const close = useCallback(() => {
+    const root = rootRef.current;
+    const focusInside = root !== null && root.contains(document.activeElement);
+    onClose();
+    if (focusInside) returnFocus.current?.focus({ preventScroll: true });
+  }, [onClose, returnFocus]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !isTypingTarget(event.target)) close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [close]);
 
   const category = hud.result?.category_label
     ? hud.layer?.categories?.find((c) => c.label === hud.result?.category_label)
@@ -1296,10 +1448,10 @@ function PointHud({ hud, onClose }: { hud: HudState; onClose: () => void }) {
   const bandEntries = Object.entries(hud.result?.band_values ?? {});
 
   return (
-    <aside className={styles.hud} aria-label="Значение в точке" aria-live="polite">
+    <aside ref={rootRef} className={styles.hud} aria-label="Значение в точке" aria-live="polite">
       <div className={styles.hudHeader}>
         <span className={styles.hudTitle}>Значение в точке</span>
-        <button type="button" className={ui.iconBtn} aria-label="Закрыть" onClick={onClose}>
+        <button type="button" className={ui.iconBtn} aria-label="Закрыть" onClick={close}>
           ×
         </button>
       </div>

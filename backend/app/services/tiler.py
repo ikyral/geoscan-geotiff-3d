@@ -47,6 +47,7 @@ from rio_tiler.colormap import cmap as rio_cmap
 from app.db import StoredLayerRecord
 from app.schemas import CategoryItem, LayerDetail, PointQueryResponse, ResamplingMethod
 from app.services.classifier import CVD_SAFE_PALETTE
+from app.services.datum import reprojection_override_wkt
 
 TILE_SIZE = 256
 TileFormat = Literal["png", "webp"]
@@ -583,6 +584,24 @@ def _bounds_intersect(a: list[float], b: tuple[float, float, float, float]) -> b
     return False
 
 
+def _crs_override(detail: LayerDetail) -> str | None:
+    return reprojection_override_wkt(detail.datum_shift, detail.crs_wkt)
+
+
+_PreviewKey = tuple[str, str, int, tuple[float, ...] | None]
+
+
+def _georef_key(detail: LayerDetail) -> tuple[float, ...] | None:
+    """Datum part of every render cache key.
+
+    A request that read the layer row before a rescan re-inspected the file can finish after the
+    generation bump; keying on the shift keeps its old-datum output from being served under the
+    new datum.
+    """
+    shift = detail.datum_shift
+    return tuple(shift.towgs84) if shift is not None and shift.towgs84 is not None else None
+
+
 def _geographic_tile_bounds(z: int, x: int, y: int) -> tuple[float, float, float, float]:
     """Compute (west, south, east, north) WGS84 bounds for a GeographicTilingScheme tile."""
     if z < 0 or z > _TERRAIN_MAX_ZOOM:
@@ -838,7 +857,7 @@ class TileService:
         else:
             self._raw_cache = LRUCache(maxsize=max(eff_raw_size, 1))
 
-        self._preview_cache: LRUCache[tuple[str, str, int], bytes] = LRUCache(maxsize=128)
+        self._preview_cache: LRUCache[_PreviewKey, bytes] = LRUCache(maxsize=128)
         if terrain_cache_max_bytes is not None:
             self._terrain_cache: LRUCache[tuple[Any, ...], tuple[bytes, bool]] = LRUCache(
                 maxsize=max(terrain_cache_max_bytes, 0),
@@ -847,7 +866,9 @@ class TileService:
         else:
             self._terrain_cache = LRUCache(maxsize=max(cache_size, 1))
 
-        self._meta_cache: LRUCache[tuple[int, str, str, int], _DatasetMeta] = LRUCache(maxsize=256)
+        self._meta_cache: LRUCache[tuple[int, str, str, int, str | None], _DatasetMeta] = LRUCache(
+            maxsize=256
+        )
         self._cache_enabled = cache_size > 0
         self._tile_cache_enabled = self._cache_enabled and (
             tile_cache_max_bytes is None or tile_cache_max_bytes > 0
@@ -868,7 +889,7 @@ class TileService:
         self._lock = threading.Lock()
         self._layer_generations: dict[str, int] = {}
         self._inflight_tiles: dict[tuple[Any, ...], threading.Event] = {}
-        self._inflight_previews: dict[tuple[str, str, int], threading.Event] = {}
+        self._inflight_previews: dict[_PreviewKey, threading.Event] = {}
         self._inflight_terrain: dict[tuple[Any, ...], threading.Event] = {}
         self._close_epoch = 0
         self._thread_states: list[_ThreadDatasetState] = []
@@ -1033,15 +1054,19 @@ class TileService:
         path: Path,
         generation: int,
         epoch: int,
+        crs_override_wkt: str | None = None,
     ) -> _DatasetMeta:
-        meta_key = (epoch, layer_id, str(path), generation)
+        meta_key = (epoch, layer_id, str(path), generation, crs_override_wkt)
         with self._lock:
             cached = self._meta_cache.get(meta_key)
         if cached is not None:
             return cached
 
         ds = self._get_dataset(layer_id, path, -1, generation, epoch)
-        crs = ds.crs
+        # A datum shift chosen outside the file (Pulkovo defaults, or manual TOWGS84 kept in
+        # older rows) replaces the file CRS for every reprojection: tiles, previews and point
+        # queries.
+        crs = CRS.from_wkt(crs_override_wkt) if crs_override_wkt else ds.crs
         crs_wkt = crs.to_wkt() if crs is not None else ""
         tr = ds.transform
         is_web_mercator = (
@@ -1380,6 +1405,7 @@ class TileService:
             round(z_factor, 4),
             eff_resampling,
             eff_nodata,
+            _georef_key(detail),
             tile_format,
         )
         return _PreparedTileRequest(
@@ -2032,23 +2058,51 @@ class TileService:
         is_buffered_single: bool,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Read tile band arrays and validity mask using overview-aware thread-local datasets."""
+        xy = self._tms.xy_bounds(morecantile.Tile(x=x, y=y, z=z))
+        out_dim = TILE_SIZE + 2 * tile_buffer
+        if tile_buffer > 0:
+            step_x = (xy.right - xy.left) / float(TILE_SIZE)
+            step_y = (xy.top - xy.bottom) / float(TILE_SIZE)
+            bounds = (
+                xy.left - tile_buffer * step_x,
+                xy.bottom - tile_buffer * step_y,
+                xy.right + tile_buffer * step_x,
+                xy.top + tile_buffer * step_y,
+            )
+        else:
+            bounds = (xy.left, xy.bottom, xy.right, xy.top)
+        return self._read_bounds_raw(
+            detail=detail,
+            active_path=active_path,
+            bounds=bounds,
+            out_dim=out_dim,
+            base_bands=base_bands,
+            eff_resampling=eff_resampling,
+            eff_nodata=eff_nodata,
+            is_buffered_single=is_buffered_single,
+        )
+
+    def _read_bounds_raw(
+        self,
+        *,
+        detail: LayerDetail,
+        active_path: Path,
+        bounds: tuple[float, float, float, float],
+        out_dim: int,
+        base_bands: list[int],
+        eff_resampling: ResamplingMethod,
+        eff_nodata: float | None,
+        is_buffered_single: bool,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Read bands + validity for an EPSG:3857 box resampled to out_dim x out_dim pixels."""
+        bx0, by0, bx1, by1 = bounds
         with self._dataset_lease():
             generation, epoch = self._current_generation_and_epoch(detail.id)
-            meta = self._load_dataset_meta(detail.id, active_path, generation, epoch)
+            meta = self._load_dataset_meta(
+                detail.id, active_path, generation, epoch, _crs_override(detail)
+            )
 
-            xy = self._tms.xy_bounds(morecantile.Tile(x=x, y=y, z=z))
-            out_dim = TILE_SIZE + 2 * tile_buffer
-            if tile_buffer > 0:
-                step_x = (xy.right - xy.left) / float(TILE_SIZE)
-                step_y = (xy.top - xy.bottom) / float(TILE_SIZE)
-                bx0 = xy.left - tile_buffer * step_x
-                by0 = xy.bottom - tile_buffer * step_y
-                bx1 = xy.right + tile_buffer * step_x
-                by1 = xy.top + tile_buffer * step_y
-            else:
-                bx0, by0, bx1, by1 = xy.left, xy.bottom, xy.right, xy.top
-
-            tile_res = (xy.right - xy.left) / float(TILE_SIZE)
+            tile_res = (bx1 - bx0) / float(out_dim)
             ovr_idx = _select_overview_level(meta.overviews, tile_res / meta.native_res_3857)
             ds = self._get_dataset(detail.id, active_path, ovr_idx, generation, epoch)
 
@@ -2119,6 +2173,7 @@ class TileService:
                 else:
                     tile_tr = from_bounds(bx0, by0, bx1, by1, out_dim, out_dim)
                     vrt_params: dict[str, Any] = {
+                        "src_crs": meta.crs,
                         "crs": _WEB_MERCATOR_CRS,
                         "transform": tile_tr,
                         "width": out_dim,
@@ -2207,6 +2262,7 @@ class TileService:
                 tile_buffer,
                 prep.eff_resampling,
                 prep.eff_nodata,
+                _georef_key(detail),
             )
             raw_entry: tuple[np.ndarray, np.ndarray] | None = None
             if self._raw_cache_enabled:
@@ -2450,6 +2506,7 @@ class TileService:
             resampling,
             nodata,
             fill,
+            _georef_key(detail),
         )
         return _PreparedTerrainRequest(
             record=record,
@@ -2764,7 +2821,9 @@ class TileService:
 
             with self._dataset_lease():
                 generation, epoch = self._current_generation_and_epoch(detail.id)
-                meta = self._load_dataset_meta(detail.id, active_path, generation, epoch)
+                meta = self._load_dataset_meta(
+                    detail.id, active_path, generation, epoch, _crs_override(detail)
+                )
                 if meta.crs is not None and meta.crs.is_geographic:
                     px_w = max(math.hypot(meta.transform.a, meta.transform.b), 1e-12)
                     px_h = max(math.hypot(meta.transform.d, meta.transform.e), 1e-12)
@@ -2817,6 +2876,7 @@ class TileService:
                     has_data = bool(np.any(valid))
                 else:
                     vrt_params: dict[str, Any] = {
+                        "src_crs": meta.crs,
                         "crs": _WGS84_CRS,
                         "transform": dst_transform,
                         "width": prep.size,
@@ -2964,7 +3024,7 @@ class TileService:
         if not self._cache_enabled:
             return None
         path_key = str(record.cog_path if record.cog_path is not None else record.source_path)
-        preview_key = (record.detail.id, path_key, max_size)
+        preview_key = (record.detail.id, path_key, max_size, _georef_key(record.detail))
         with self._lock:
             return self._preview_cache.get(preview_key)
 
@@ -2973,7 +3033,7 @@ class TileService:
         detail = record.detail
         start_gen, start_epoch = self._current_generation_and_epoch(detail.id)
         active_path = _active_path(record)
-        preview_key = (detail.id, str(active_path), max_size)
+        preview_key = (detail.id, str(active_path), max_size, _georef_key(detail))
         event: threading.Event | None = None
         is_leader = False
         if self._cache_enabled:
@@ -3012,7 +3072,9 @@ class TileService:
             base_bands = expr_bands if eff_expr is not None else eff_bidx
             with self._dataset_lease():
                 generation, epoch = self._current_generation_and_epoch(detail.id)
-                meta = self._load_dataset_meta(detail.id, active_path, generation, epoch)
+                meta = self._load_dataset_meta(
+                    detail.id, active_path, generation, epoch, _crs_override(detail)
+                )
 
                 shifted_alpha = (
                     detail.alpha_band is not None
@@ -3249,7 +3311,9 @@ class TileService:
 
         with self._dataset_lease():
             generation, epoch = self._current_generation_and_epoch(detail.id)
-            meta = self._load_dataset_meta(detail.id, active_path, generation, epoch)
+            meta = self._load_dataset_meta(
+                detail.id, active_path, generation, epoch, _crs_override(detail)
+            )
             ds = self._get_dataset(detail.id, active_path, -1, generation, epoch)
 
             if meta.crs is None or meta.crs == _WGS84_CRS:

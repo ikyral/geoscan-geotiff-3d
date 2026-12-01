@@ -107,6 +107,35 @@ export interface LayerDetail extends LayerSummary {
   categories: CategoryItem[] | null;
   spectral_presets: SpectralPreset[];
   default_render_params: RenderParams;
+  /** Null when the CRS needs no datum shift; absent from servers older than the field. */
+  datum_shift?: DatumShift | null;
+  /** Decision path of the classifier; absent or empty on older servers. */
+  classification_trace?: ClassificationStep[];
+}
+
+/** One rule the classifier evaluated: the question, its answer and the fact behind it. */
+export interface ClassificationStep {
+  id: string;
+  question: string;
+  passed: boolean;
+  evidence: string;
+}
+
+/**
+ * Where the TOWGS84 parameters come from: the file itself, Pulkovo 1942 defaults for a custom
+ * CRS on the Krassovsky ellipsoid, manual input (layers stored by an earlier version; no longer
+ * produced), or nowhere (unknown shift, nothing applied).
+ */
+export type DatumShiftSource = "file" | "default" | "user" | "none";
+
+export interface DatumShift {
+  source: DatumShiftSource;
+  /** dx, dy, dz (m), rx, ry, rz (arc seconds), scale (ppm); PROJ position-vector convention. */
+  towgs84: number[] | null;
+  label: string;
+  /** Ground offset at the raster center caused by the shift. */
+  shift_meters: number | null;
+  warning: string | null;
 }
 
 export interface HealthResponse {

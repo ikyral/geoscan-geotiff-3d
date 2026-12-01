@@ -147,7 +147,9 @@ describe("renderMockTerrainTile", () => {
 describe("DemTerrainProvider", () => {
   it("computes elevation stats and terrain capability safely", () => {
     const dem = getDemLayer();
-    expect(computeDemElevationStats(dem)).toEqual({ min: 112.4, max: 248.9, mean: 176.2 });
+    // Taken from the demo DEM itself: the demo catalog mirrors the jury files.
+    const { min, max, mean } = dem.bands_stats[0];
+    expect(computeDemElevationStats(dem)).toEqual({ min, max, mean });
     expect(computeDemElevationStats({ ...dem, bands_stats: [] })).toEqual({
       min: 0,
       max: 0,
@@ -759,6 +761,66 @@ describe("blendLocalDemOntoBase & hybrid DemTerrainProvider", () => {
         (radRect.south + radRect.north) / 2,
       ),
     ).toBeCloseTo(400, 2);
+  });
+
+  it("one failed global sample after going online does not shift the DEM of later tiles", async () => {
+    const dem = getDemLayer();
+    const highDem: LayerDetail = {
+      ...dem,
+      bands_stats: [{ ...dem.bands_stats[0], min: 3000, max: 3500, mean: 3250 }],
+    };
+    const [west, south, east, north] = highDem.bounds_wgs84!;
+    const size = 17;
+    // Online for the first tile, then one Terrarium timeout, then online again.
+    const answers = [true, false, true];
+    const flakySource: GlobalTerrainSource = {
+      maxGeoLevel: 14,
+      sampleRect: async (_rect, _lvl, s) => ({
+        heights: new Float32Array(s * s).fill(2900),
+        hasData: answers.shift() ?? true,
+      }),
+      samplePoint: async () => 2900,
+      clear: () => undefined,
+    };
+    const withHole = () => {
+      const heights = new Float32Array(size * size).fill(3300);
+      heights[0] = LOCAL_DEM_NODATA_SENTINEL;
+      return heights.buffer;
+    };
+    const fetchSpy = vi.spyOn(Resource, "fetchArrayBuffer");
+    fetchSpy.mockResolvedValueOnce(withHole()).mockResolvedValueOnce(withHole());
+    fetchSpy.mockResolvedValueOnce(new Float32Array(size * size).fill(3400).buffer);
+
+    const provider = new DemTerrainProvider({
+      layer: highDem,
+      urlTemplate: "http://example.test/terrain/{z}/{x}/{y}.f32",
+      globalSource: flakySource,
+      size,
+    });
+    const level = Math.max(provider.minFetchLevel, 12);
+    const tile = provider.tilingScheme.positionToTileXY(
+      Cartographic.fromDegrees((west + east) / 2, (south + north) / 2),
+      level,
+    )!;
+    const rect = provider.tilingScheme.tileXYToRectangle(tile.x, tile.y, level);
+    const centerOf = async () => {
+      const data = (await provider.requestTileGeometry(
+        tile.x,
+        tile.y,
+        level,
+      )) as HeightmapTerrainData;
+      return data.interpolateHeight(
+        rect,
+        (rect.west + rect.east) / 2,
+        (rect.south + rect.north) / 2,
+      )!;
+    };
+
+    expect(await centerOf()).toBeCloseTo(3300, 2);
+    // The tile whose global sample failed keeps absolute heights too.
+    expect(await centerOf()).toBeCloseTo(3300, 2);
+    // Later tiles stay absolute: no 3000 m step against the tiles loaded before.
+    expect(await centerOf()).toBeCloseTo(3400, 2);
   });
 
   it("skips globalSource.sampleRect for 100%-valid interior tiles once online, fires onTileReady, and respects cancelled requests", async () => {

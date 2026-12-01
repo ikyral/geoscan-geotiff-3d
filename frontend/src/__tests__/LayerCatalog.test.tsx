@@ -36,10 +36,10 @@ afterEach(() => {
 describe("LayerCatalog", () => {
   it("filters by complexity tier and search text", () => {
     renderCatalog();
-    expect(screen.getAllByRole("listitem")).toHaveLength(5);
+    expect(screen.getAllByRole("listitem")).toHaveLength(11);
 
     fireEvent.click(screen.getByRole("button", { name: "Средние" }));
-    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
 
     fireEvent.change(screen.getByRole("searchbox", { name: "Поиск слоёв" }), {
       target: { value: "thermal" },
@@ -63,6 +63,7 @@ describe("LayerCatalog", () => {
     fireEvent.change(within(top).getByRole("slider"), { target: { value: "0.25" } });
     expect(handlers.onOpacityChange).toHaveBeenCalledWith(layers[0].id, 0.25);
     expect(within(top).getByText("50 %")).toBeInTheDocument();
+    expect(within(top).getByRole("slider")).toHaveAttribute("aria-valuetext", "50\u00a0%");
 
     fireEvent.click(within(top).getByRole("button", { name: "Перейти к слою" }));
     expect(handlers.onFlyTo).toHaveBeenCalledWith(layers[0].id);
@@ -121,6 +122,54 @@ describe("LayerCatalog", () => {
 
     expect(screen.getByRole("button", { name: /Удалить слой/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Удалить слой/ })).toHaveTextContent("Удаляю…");
+  });
+
+  it("moves keyboard focus to the next layer after a delete instead of dropping it on <body>", () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const uploaded = layers.map((l) => ({ ...l, source: "uploaded" as const }));
+    const props = {
+      viewState: {},
+      selectedId: uploaded[1].id,
+      onSelect: vi.fn(),
+      onToggleVisible: vi.fn(),
+      onOpacityChange: vi.fn(),
+      onMove: vi.fn(),
+      onFlyTo: vi.fn(),
+      onDelete: vi.fn(),
+      onRescan: vi.fn(),
+    };
+    const { rerender } = render(<LayerCatalog layers={uploaded} {...props} />);
+
+    const del = screen.getByRole("button", { name: `Удалить слой ${uploaded[1].name}` });
+    del.focus();
+    fireEvent.click(del);
+    rerender(
+      <LayerCatalog layers={uploaded.filter((_, i) => i !== 1)} {...props} selectedId={null} />,
+    );
+
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: uploaded[2].name }));
+  });
+
+  it("focuses the search field when the last layer is deleted", () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const only = [{ ...layers[0], source: "uploaded" as const }];
+    const props = {
+      viewState: {},
+      selectedId: only[0].id,
+      onSelect: vi.fn(),
+      onToggleVisible: vi.fn(),
+      onOpacityChange: vi.fn(),
+      onMove: vi.fn(),
+      onFlyTo: vi.fn(),
+      onDelete: vi.fn(),
+      onRescan: vi.fn(),
+    };
+    const { rerender } = render(<LayerCatalog layers={only} {...props} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Удалить слой/ }));
+    rerender(<LayerCatalog layers={[]} {...props} selectedId={null} />);
+
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Поиск слоёв" }));
   });
 
   it("disables reorder buttons when a search or tier filter is active", () => {

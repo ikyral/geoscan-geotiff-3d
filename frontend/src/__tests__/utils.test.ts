@@ -12,7 +12,19 @@ import {
 import { formatBytes, formatCoordinates, formatPercent, pluralTiles } from "../utils/format";
 import { buildQuickPresets, detectBandRoles, validateExpression } from "../utils/spectral";
 
-const micasense = MOCK_LAYERS.find((l) => l.raster_kind === "multispectral")!;
+const micasenseFile = MOCK_LAYERS.find((l) => l.name === "Micasence_REDEDGE.tif")!;
+/** The jury file has no band names; a camera that writes them gets roles from the text. */
+const BAND_NAMES = [
+  "Blue (475 nm)",
+  "Green (560 nm)",
+  "Red (668 nm)",
+  "Red Edge (717 nm)",
+  "NIR (840 nm)",
+];
+const micasense = {
+  ...micasenseFile,
+  bands_stats: micasenseFile.bands_stats.map((s, i) => ({ ...s, description: BAND_NAMES[i] })),
+};
 
 describe("colormap utils", () => {
   it("round-trips per-band rescale strings and skips garbage", () => {
@@ -73,6 +85,38 @@ describe("spectral utils", () => {
     expect(byId.ndre.params?.expression).toBe("(b5-b4)/(b5+b4)");
   });
 
+  it("does not offer a derived preset that repeats one of the layer's own presets", () => {
+    // A CIR file stores NIR, Red, Green as a photometric RGB image: color_interp says
+    // red/green/blue, so a naive "true color" would be the very same bands as the CIR preset.
+    const cirFile = {
+      ...micasense,
+      band_count: 3,
+      data_bands: [1, 2, 3],
+      bands_stats: micasense.bands_stats.slice(0, 3).map((s, i) => ({
+        ...s,
+        description: null,
+        color_interp: ["red", "green", "blue"][i],
+      })),
+      spectral_presets: [
+        {
+          id: "cir",
+          name: "CIR",
+          mode: "rgb" as const,
+          bidx: [1, 2, 3],
+          expression: null,
+          rescale: null,
+          colormap: null,
+        },
+      ],
+    };
+    const byId = Object.fromEntries(
+      buildQuickPresets(cirFile, MOCK_PRESETS.expressions).map((p) => [p.id, p]),
+    );
+    expect(byId.cir.params?.bidx).toEqual([1, 2, 3]);
+    expect(byId.true_color.params).toBeNull();
+    expect(byId.true_color.unavailableReason).toMatch(/Ближний ИК/);
+  });
+
   it("derives NDVI from band roles and marks underivable presets unavailable", () => {
     // Only Blue, Red and NIR are described, and the layer brings no presets of its own.
     const partial = {
@@ -106,7 +150,7 @@ describe("spectral utils", () => {
     expect(validateExpression("b1(b2)", 6)).toMatch(/Пропущен оператор/);
     expect(validateExpression("b1*/b2", 6)).toMatch(/без левого операнда/);
     expect(validateExpression("b1+()", 6)).toMatch(/Пустые скобки/);
-    expect(validateExpression("b01+b2", 6)).toMatch(/Недопустимый символ/);
+    expect(validateExpression("b01+b2", 6)).toMatch(/без нуля в начале/);
   });
 });
 

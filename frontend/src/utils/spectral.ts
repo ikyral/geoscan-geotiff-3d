@@ -1,16 +1,23 @@
-import type { ExpressionPreset, LayerDetail, RenderParams, SpectralPreset } from "../types/api";
+import type {
+  BandStats,
+  ExpressionPreset,
+  LayerDetail,
+  RenderParams,
+  SpectralPreset,
+} from "../types/api";
 import { formatRescale } from "./colormap";
 
 export type BandRole = "blue" | "green" | "red" | "rededge" | "nir";
 
 const MAX_EXPRESSION_LENGTH = 128;
 
+// `(?<!\d)`: "1660 nm" (SWIR) must not read as 660 nm red.
 const ROLE_PATTERNS: Array<[BandRole, RegExp]> = [
-  ["rededge", /red\s*-?\s*edge|\bre\b|7[0-4]\d\s*nm/i],
-  ["nir", /\bnir\b|near[\s-]*infra|(7[5-9]\d|8\d\d|9\d\d)\s*nm/i],
-  ["red", /\bred\b|6[4-9]\d\s*nm/i],
-  ["green", /\bgreen\b|5[2-7]\d\s*nm/i],
-  ["blue", /\bblue\b|4[4-9]\d\s*nm/i],
+  ["rededge", /red\s*-?\s*edge|\bre\b|(?<!\d)7[0-4]\d\s*nm/i],
+  ["nir", /\bnir\b|near[\s-]*infra|(?<!\d)(7[5-9]\d|8\d\d|9\d\d)\s*nm/i],
+  ["red", /\bred\b|(?<!\d)6[4-9]\d\s*nm/i],
+  ["green", /\bgreen\b|(?<!\d)5[2-7]\d\s*nm/i],
+  ["blue", /\bblue\b|(?<!\d)4[4-9]\d\s*nm/i],
 ];
 
 /** Guess spectral roles of bands from their descriptions and color interpretation. */
@@ -24,13 +31,25 @@ export function detectBandRoles(detail: LayerDetail): Partial<Record<BandRole, n
   return roles;
 }
 
-/** Per-band `p2,p98` rescale string, or `null` when no statistics are known for those bands. */
+/**
+ * `[p2, p98]` of a band, or `[min, max]` when most pixels share one value (a mask, a band with
+ * a black border) and the percentiles coincide; `null` for a constant band. The tiler cannot
+ * stretch a range of zero width, and the range editor would flag it as "от ≥ до".
+ */
+export function stretchRange(stat: BandStats): [number, number] | null {
+  if (stat.p2 < stat.p98) return [stat.p2, stat.p98];
+  if (stat.min < stat.max) return [stat.min, stat.max];
+  return null;
+}
+
+/** Per-band `p2,p98` rescale string, or `null` when no usable statistics are known. */
 export function percentileRescale(detail: LayerDetail, bands: number[]): string | null {
   const ranges: Array<[number, number]> = [];
   for (const band of bands) {
     const stat = detail.bands_stats.find((s) => s.band_index === band);
-    if (!stat) return null;
-    ranges.push([stat.p2, stat.p98]);
+    const range = stat && stretchRange(stat);
+    if (!range) return null;
+    ranges.push(range);
   }
   return formatRescale(ranges);
 }
@@ -123,11 +142,30 @@ export function buildQuickPresets(
     ndre: () => index("ndre"),
   };
 
+  // A CIR file is stored as a photometric RGB image, so color_interp calls NIR "red": the derived
+  // "true color" would repeat the layer's own CIR preset and both buttons would light up at once.
+  const repeatsOwn = (params: Partial<RenderParams>) =>
+    detail.spectral_presets.find((p) =>
+      params.expression
+        ? p.expression === params.expression
+        : p.mode === "rgb" && JSON.stringify(p.bidx) === JSON.stringify(params.bidx),
+    );
+
   const quick: QuickPreset[] = QUICK_IDS.map((id) => {
     const name = QUICK_LABELS[id];
     const preset = own.get(id);
     if (preset) return { id, name, params: presetToParams(preset) };
     const params = derived[id]();
+    const twin = params && repeatsOwn(params);
+    if (twin) {
+      const twinName = QUICK_LABELS[twin.id as (typeof QUICK_IDS)[number]] ?? twin.name;
+      return {
+        id,
+        name,
+        params: null,
+        unavailableReason: `Те же каналы, что у варианта «${twinName}»`,
+      };
+    }
     if (params) return { id, name, params };
     return {
       id,
@@ -154,15 +192,19 @@ export function validateExpression(expression: string, bandCount: number): strin
   if (trimmed.length > MAX_EXPRESSION_LENGTH) {
     return `Формула длиннее ${MAX_EXPRESSION_LENGTH} символов`;
   }
-  const tokens = trimmed.match(/b[1-9]\d*|\d+(?:\.\d+)?|[()+\-*/]|\s+|./g) ?? [];
+  // Only space and tab: a no-break space pasted from a document fails in the backend parser.
+  const tokens = trimmed.match(/b\d+|\d+(?:\.\d+)?|[()+\-*/]|[ \t]+|./g) ?? [];
   let bands = 0;
   let depth = 0;
   // Operands and binary operators must alternate; only a unary minus may precede an operand.
   let expectOperand = true;
   for (const token of tokens) {
-    if (/^\s+$/.test(token)) continue;
-    if (/^b[1-9]\d*$/.test(token) || /^\d+(?:\.\d+)?$/.test(token)) {
+    if (/^[ \t]+$/.test(token)) continue;
+    if (/^b\d+$/.test(token) || /^\d+(?:\.\d+)?$/.test(token)) {
       if (!expectOperand) return `Пропущен оператор перед «${token}»`;
+      // The backend takes `b[1-9][0-9]*`, and Python rejects integer literals like `01`.
+      if (/^b0\d/.test(token)) return `Канал «${token}» пишется без нуля в начале`;
+      if (/^0\d/.test(token)) return `Ноль в начале числа «${token}» не допускается`;
       if (token.startsWith("b")) {
         const band = Number(token.slice(1));
         if (band < 1 || band > bandCount) return `Канал ${token} вне диапазона b1..b${bandCount}`;

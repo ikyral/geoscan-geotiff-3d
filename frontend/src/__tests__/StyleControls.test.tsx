@@ -36,7 +36,7 @@ describe("StyleControls", () => {
     expect(params.expression).toBe("(b5-b3)/(b5+b3)");
     expect(params.bidx).toBeNull();
     expect(params.colormap).toBe("rdylgn");
-    expect(params.rescale).toBe("-0.2,0.9");
+    expect(params.rescale).toBe("-0.03,0.36");
     expect(screen.getByRole("button", { name: "Спектральный индекс" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -74,7 +74,7 @@ describe("StyleControls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Авто" }));
 
     await waitFor(() => expect(onChange).toHaveBeenCalled());
-    expect(onChange.mock.lastCall?.[0].rescale).toBe("124,235.5");
+    expect(onChange.mock.lastCall?.[0].rescale).toBe("87.809742,125.090776");
   });
 
   it("rejects expressions outside the whitelist without emitting them", async () => {
@@ -113,7 +113,7 @@ describe("StyleControls", () => {
       "true",
     );
     expect(screen.getByLabelText(/Диапазон растяжения/)).toHaveValue(
-      "1900,17500;2400,16800;1800,14200",
+      "7530.62,31817;8411,32103.7;8416.66,29720",
     );
     await new Promise((r) => setTimeout(r, 30));
     expect(onChange).not.toHaveBeenCalled();
@@ -263,5 +263,119 @@ describe("StyleControls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Авто" }));
     expect(loInput).toHaveValue(0);
     expect(screen.queryByText("Заполните оба поля")).not.toBeInTheDocument();
+  });
+
+  it("explains a layer without any valid pixels instead of flagging the range as invalid", () => {
+    const dem = layerOf("dem_elevation");
+    const empty: LayerDetail = {
+      ...dem,
+      bands_stats: dem.bands_stats.map((s) => ({
+        ...s,
+        min: 0,
+        max: 0,
+        p2: 0,
+        p98: 0,
+        valid_percent: 0,
+      })),
+    };
+    renderControls(empty);
+
+    expect(screen.getByText(/В файле нет данных/)).toBeInTheDocument();
+    expect(screen.queryByText(/должно быть меньше/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton", { name: /От/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("StyleControls for every raster kind", () => {
+  it.each<[RasterKind, string]>([
+    ["rgb_ortho", "Растянуть контраст по 2–98 % значений"],
+    ["dem_elevation", "Теневая отмывка рельефа"],
+    ["single_band_continuous", "Палитра"],
+    ["categorical", "Классы"],
+    ["multispectral", "Готовые варианты"],
+  ])("%s shows its own controls and nothing of the others", (kind, own) => {
+    renderControls(layerOf(kind));
+
+    expect(screen.getByText(own)).toBeInTheDocument();
+    if (kind !== "dem_elevation") expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    if (kind !== "multispectral") {
+      expect(screen.queryByRole("button", { name: "NDVI" })).not.toBeInTheDocument();
+    }
+  });
+
+  it("single-band layer: a colormap click emits it, the reset restores the defaults", async () => {
+    const detail = layerOf("single_band_continuous");
+    const { onChange } = renderControls(detail);
+
+    fireEvent.click(screen.getByRole("button", { name: /Inferno/ }));
+    await waitFor(() => expect(onChange.mock.lastCall?.[0].colormap).toBe("inferno"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
+    await waitFor(() => expect(onChange.mock.lastCall?.[0]).toEqual(detail.default_render_params));
+  });
+
+  it("RGB: picking another band triple restretches by the new bands", async () => {
+    const detail = layerOf("rgb_ortho");
+    detail.default_render_params.rescale = "0,255";
+    const { onChange } = renderControls(detail);
+
+    fireEvent.change(screen.getByRole("combobox", { name: /Красный/ }), {
+      target: { value: "3" },
+    });
+
+    await waitFor(() => expect(onChange).toHaveBeenCalled());
+    const params = onChange.mock.lastCall?.[0];
+    expect(params.bidx[0]).toBe(3);
+    expect(params.rescale.split(";")).toHaveLength(3);
+  });
+
+  it("auto range of a nearly constant band falls back to min..max instead of an empty range", async () => {
+    const detail = layerOf("dem_elevation");
+    detail.default_render_params.rescale = null;
+    detail.bands_stats = detail.bands_stats.map((s) => ({ ...s, p2: 0, p98: 0, min: 0, max: 12 }));
+    const { onChange } = renderControls(detail);
+
+    fireEvent.click(screen.getByRole("button", { name: "Авто" }));
+
+    await waitFor(() => expect(onChange).toHaveBeenCalled());
+    expect(onChange.mock.lastCall?.[0].rescale).toBe("0,12");
+    expect(screen.queryByText(/должно быть меньше/)).not.toBeInTheDocument();
+  });
+});
+
+describe("StyleControls with parameters changed from outside", () => {
+  it("adopts the new parameters instead of writing its stale draft back", async () => {
+    const detail = layerOf("multispectral");
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <StyleControls
+        detail={detail}
+        params={detail.default_render_params}
+        colormaps={MOCK_PRESETS.colormaps}
+        expressionPresets={MOCK_PRESETS.expressions}
+        onChange={onChange}
+        debounceMs={10}
+      />,
+    );
+    const ndvi = {
+      ...detail.default_render_params,
+      bidx: null,
+      expression: "(b5-b3)/(b5+b3)",
+      rescale: "-0.03,0.36",
+      colormap: "rdylgn",
+    };
+    rerender(
+      <StyleControls
+        detail={detail}
+        params={ndvi}
+        colormaps={MOCK_PRESETS.colormaps}
+        expressionPresets={MOCK_PRESETS.expressions}
+        onChange={onChange}
+        debounceMs={10}
+      />,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "NDVI" })).toHaveAttribute("aria-pressed", "true");
   });
 });

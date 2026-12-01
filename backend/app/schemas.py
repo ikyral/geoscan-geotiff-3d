@@ -17,6 +17,8 @@ ContinuousSubKind = Literal["elevation", "thermal", "index", "generic"]
 LayerStatus = Literal["queued", "scanning", "converting", "ready", "error"]
 LayerSource = Literal["preloaded", "uploaded"]
 ResamplingMethod = Literal["nearest", "bilinear", "cubic"]
+# "user" is no longer produced; it stays so layers stored by the manual datum editor still load.
+DatumShiftSource = Literal["file", "default", "user", "none"]
 
 
 class ProcessingFlags(BaseModel):
@@ -86,6 +88,25 @@ class RenderParams(BaseModel):
     nodata: float | None = None
 
 
+class ClassificationStep(BaseModel):
+    """One rule the classifier evaluated: the question, its answer and the fact behind it."""
+
+    id: str
+    question: str
+    passed: bool
+    evidence: str
+
+
+class DatumShift(BaseModel):
+    """Datum shift applied when reprojecting to WGS 84 (Helmert / TOWGS84 parameters)."""
+
+    source: DatumShiftSource
+    towgs84: list[float] | None = Field(default=None, min_length=7, max_length=7)
+    label: str
+    shift_meters: float | None = None
+    warning: str | None = None
+
+
 class LayerSummary(BaseModel):
     """Compact layer representation returned by catalog listings."""
 
@@ -129,6 +150,8 @@ class LayerDetail(LayerSummary):
     categories: list[CategoryItem] | None = None
     spectral_presets: list[SpectralPreset] = Field(default_factory=list)
     default_render_params: RenderParams
+    datum_shift: DatumShift | None = None
+    classification_trace: list[ClassificationStep] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):

@@ -1,5 +1,6 @@
 import type { BandStats, LayerDetail, RenderParams } from "../types/api";
 import { hexToRgb, parseRescale, parseStops, writeRgbStops } from "./colormap";
+import { lonOffset, lonSpan } from "./geo";
 import { splitLonIntervals } from "./terrainHelpers";
 import { TERRARIUM_MAX_ZOOM, type GlobalTerrainSource } from "./globalTerrainSource";
 
@@ -100,7 +101,7 @@ export function renderMockTile(
   if (!ctx || !layer.bounds_wgs84) return canvas;
 
   const [west, south, east, north] = layer.bounds_wgs84;
-  const spanLon = east - west || 1e-9;
+  const spanLon = lonSpan(west, east) || 1e-9;
   const spanLat = north - south || 1e-9;
   const yTop = mercatorY(tile.north);
   const yBottom = mercatorY(tile.south);
@@ -154,7 +155,8 @@ export function renderMockTile(
     if (v < 0 || v > 1) continue;
     for (let col = 0; col < size; col += 1) {
       const lon = tile.west + ((col + 0.5) / size) * (tile.east - tile.west);
-      const u = (lon - west) / spanLon;
+      // Offset east of `west`, so a layer across the antimeridian is painted on both sides.
+      const u = lonOffset(lon, west) / spanLon;
       if (u < 0 || u > 1) continue;
       const offset = (row * size + col) * 4;
 

@@ -23,7 +23,7 @@ describe("App in mock mode", () => {
   it("loads the catalog, shows the first layer and its adaptive controls", async () => {
     render(<App />);
 
-    expect(await screen.findByText("Демо-данные, готово слоёв: 5")).toBeInTheDocument();
+    expect(await screen.findByText("Демо-данные, готово слоёв: 11")).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByTestId("globe-viewer-mock")).toHaveTextContent("mock-rgb-banjaluka"),
     );
@@ -43,7 +43,7 @@ describe("App in mock mode", () => {
     const thermal = (await apiClient.listLayers()).find((l) => l.id === "mock-thermal-gray")!;
     const upload = vi.spyOn(apiClient, "uploadLayers").mockResolvedValue({ layers: [thermal] });
     render(<App />);
-    await screen.findByText("Демо-данные, готово слоёв: 5");
+    await screen.findByText("Демо-данные, готово слоёв: 11");
 
     fireEvent.change(screen.getByTestId("upload-input"), {
       target: { files: [new File(["x"], "Thermal_Gray.tif")] },
@@ -56,9 +56,20 @@ describe("App in mock mode", () => {
     upload.mockRestore();
   });
 
+  it("closes the layer properties drawer with Esc", async () => {
+    render(<App />);
+    await screen.findByText("Демо-данные, готово слоёв: 11");
+    const toggle = screen.getByRole("button", { name: "Свойства слоя" });
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("reports the folder rescan result in a toast", async () => {
     render(<App />);
-    await screen.findByText("Демо-данные, готово слоёв: 5");
+    await screen.findByText("Демо-данные, готово слоёв: 11");
 
     fireEvent.click(screen.getByRole("button", { name: "Обновить папку" }));
 

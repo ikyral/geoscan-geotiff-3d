@@ -8,9 +8,9 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
+  gap: var(--sp-2);
   margin: 0;
-  padding: 14px 16px;
+  padding: var(--sp-4);
   font-size: var(--step--1);
   color: var(--ink-soft);
 }
@@ -45,26 +45,15 @@
 .item {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 10px 16px 10px 13px;
+  gap: var(--sp-1);
+  padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--rule);
-  border-left: 3px solid transparent;
-}
-
-.item:hover {
-  background: var(--sheet);
-}
-
-.itemSelected,
-.itemSelected:hover {
-  border-left-color: var(--pine);
-  background: var(--sheet);
 }
 
 .row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   min-width: 0;
 }
 
@@ -84,11 +73,23 @@
   cursor: pointer;
 }
 
-.nameButton:hover {
-  color: var(--pine);
+.nameButton:hover:not(:disabled) {
+  color: var(--accent-ink);
+  text-decoration: underline;
 }
 
+.nameButton:active:not(:disabled) {
+  color: var(--ink);
+}
+
+.nameButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* The only mark of the selected layer: no row fill, no side bar. */
 .itemSelected .nameButton {
+  color: var(--accent-ink);
   font-weight: 600;
 }
 
@@ -96,9 +97,9 @@
   flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 999px;
-  border: 1px solid var(--pine);
-  background: var(--pine-tint);
-  color: var(--pine);
+  border: 1px solid var(--accent-ink);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
   font-size: var(--step--1);
   font-weight: 600;
   line-height: 1.25;
@@ -108,8 +109,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding-left: 24px;
+  gap: var(--sp-2);
+  padding-left: var(--sp-5);
   font-size: var(--step--1);
   color: var(--ink-faint);
 }
@@ -117,7 +118,7 @@
 .tier {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   flex-shrink: 0;
 }
 
@@ -140,36 +141,36 @@
 .pending {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-left: 24px;
+  gap: var(--sp-1);
+  padding-left: var(--sp-5);
   font-size: var(--step--1);
-  color: var(--ochre);
+  color: var(--ink-soft);
 }
 
 .pendingHeader {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .progress {
   width: 100%;
   height: 4px;
-  accent-color: var(--ochre);
+  accent-color: var(--accent-ink);
 }
 
 .controls {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 6px 0 2px 24px;
+  gap: var(--sp-3);
+  padding: var(--sp-2) 0 2px var(--sp-5);
 }
 
 .opacity {
   display: grid;
   grid-template-columns: auto 1fr 42px;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   font-size: var(--step--1);
   color: var(--ink-soft);
 }
@@ -182,5 +183,5 @@
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--sp-2);
 }

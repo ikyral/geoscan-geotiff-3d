@@ -50,6 +50,9 @@
 - **Растровые слои (PNG):** `UrlTemplateImageryProvider` запрашивает `/tiles/{layer_id}/{z}/{x}/{y}.png?bidx=...&expression=...&rescale=...&colormap=...&hillshade=...&resampling=...` → бэкенд берет путь из реестра (без пользовательских путей/URL!), проверяет пересечение с `bounds_wgs84` (иначе быстро возвращает кешированный пустой PNG), читает тайл из пирамиды с учётом overviews, применяет формулу/рескейлинг/палитру/hillshade, кеширует в LRU и отдаёт PNG.
 - **3D-геометрия рельефа (Float32 Heightmap):** `DemTerrainProvider` (на базе `GeographicTilingScheme` + `TileAvailability`) запрашивает `/tiles/{layer_id}/terrain/{z}/{x}/{y}.f32?size=65&resampling=bilinear&fill=0` только в границах растра → бэкенд перепроецирует высоты в vertex-aligned сетку `float32` с маскированием `nodata`/`alpha`, кеширует в LRU и отдаёт бинарный поток `application/octet-stream` (сжимаемый `gzip` в Nginx).
 
+### Оформление интерфейса
+Все цвета интерфейса заданы токенами в `frontend/src/styles/tokens.css`, две темы переключаются атрибутом `data-theme` на `<html>`. Тема по умолчанию следует `prefers-color-scheme`, сохранённый выбор главнее. Базовая карта по умолчанию зависит от темы (OpenStreetMap и его приглушённый вариант). Токены, контраст и логотип описаны в [design-tokens.md](design-tokens.md).
+
 ---
 
 ## 4. Меры безопасности

@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../api/client";
-import { UploadDropzone } from "../components/UploadDropzone";
+import { MAX_UPLOAD_BYTES, UploadDropzone } from "../components/UploadDropzone";
 import { MOCK_LAYERS } from "../api/mockData";
 
 function tiff(name: string, size = 1024): File {
@@ -112,5 +112,36 @@ describe("UploadDropzone", () => {
 
     expect(upload).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveTextContent("допускаются только .tif / .tiff");
+  });
+
+  it("rejects empty and oversized files before sending a byte", () => {
+    const upload = vi.fn().mockReturnValue(new Promise(() => undefined));
+    render(<UploadDropzone upload={upload} onUploaded={vi.fn()} />);
+    const huge = tiff("огромный ортофотоплан.tif", 1);
+    Object.defineProperty(huge, "size", { value: MAX_UPLOAD_BYTES + 1 });
+
+    fireEvent.change(screen.getByTestId("upload-input"), {
+      target: { files: [tiff("пустой.tif", 0), huge, tiff("ok.tif")] },
+    });
+
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(upload.mock.calls[0][0].map((f: File) => f.name)).toEqual(["ok.tif"]);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("«пустой.tif»: файл пустой");
+    expect(alert).toHaveTextContent("«огромный ортофотоплан.tif»: больше 10 ГБ");
+  });
+
+  it("explains a drop during a running upload instead of ignoring it", () => {
+    const upload = vi.fn().mockReturnValue(new Promise(() => undefined));
+    render(<UploadDropzone upload={upload} onUploaded={vi.fn()} />);
+    const input = screen.getByTestId("upload-input");
+
+    fireEvent.change(input, { target: { files: [tiff("a.tif")] } });
+    fireEvent.drop(screen.getByTestId("upload-dropzone"), {
+      dataTransfer: { files: [tiff("b.tif")] },
+    });
+
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Дождитесь окончания текущей загрузки/)).toBeInTheDocument();
   });
 });

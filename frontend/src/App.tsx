@@ -13,7 +13,9 @@ import {
 import { apiClient } from "./api/client";
 import styles from "./App.module.css";
 import ui from "./components/ui.module.css";
-import type { GlobeLayerState } from "./components/GlobeViewer";
+import { ClassificationTree } from "./components/ClassificationTree";
+import { CrsPanel } from "./components/CrsPanel";
+import type { GlobeLayerState, GlobeOutline } from "./components/GlobeViewer";
 import { LayerCatalog } from "./components/LayerCatalog";
 import { DEFAULT_VIEW_STATE } from "./components/layerView";
 import { MetadataPanel } from "./components/MetadataPanel";
@@ -23,6 +25,7 @@ import { UploadDropzone } from "./components/UploadDropzone";
 import { useLayerWorkspace } from "./hooks/useLayerWorkspace";
 import type { HealthResponse, RenderParams } from "./types/api";
 import { colormapLookup } from "./utils/colormap";
+import { hasNoValidPixels } from "./utils/datum";
 import { GLOBAL_TERRAIN_ID } from "./utils/terrainHelpers";
 import { PENDING_STATUSES, formatPercent } from "./utils/format";
 import { applyTheme, initialTheme, type Theme } from "./utils/theme";
@@ -74,6 +77,7 @@ export function App() {
   const inspectorToggleRef = useRef<HTMLButtonElement | null>(null);
   const [theme, setTheme] = useState<Theme>(initialTheme);
 
+  // The drawer covers the globe overlays on narrow screens: Esc gets them back at once.
   useEffect(() => {
     if (!inspectorOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -103,9 +107,26 @@ export function App() {
         const params = ws.renderParams[summary.id];
         if (!layer || !params) return [];
         const view = ws.viewState[summary.id] ?? DEFAULT_VIEW_STATE;
-        return [{ layer, params, visible: view.visible, opacity: view.opacity }];
+        const mock = ws.detailMock[summary.id] === true;
+        return [{ layer, params, visible: view.visible, opacity: view.opacity, mock }];
       }),
-    [ws.layers, ws.details, ws.renderParams, ws.viewState],
+    [ws.layers, ws.details, ws.detailMock, ws.renderParams, ws.viewState],
+  );
+
+  // The selected layer gets a footprint frame (small rasters are easy to lose on a globe);
+  // layers without a single valid pixel get one always, since there is nothing else to see.
+  const outlines = useMemo<GlobeOutline[]>(
+    () =>
+      ws.layers.flatMap((summary) => {
+        const layer = ws.details[summary.id];
+        if (!layer?.bounds_wgs84 || layer.status !== "ready") return [];
+        const empty = hasNoValidPixels(layer.bands_stats);
+        if (!empty && summary.id !== ws.selectedId) return [];
+        // A frame clamped to the ground would paint the side walls of the 3D relief.
+        if (summary.id === ws.terrainLayerId) return [];
+        return [{ id: layer.id, bounds: layer.bounds_wgs84, empty }];
+      }),
+    [ws.layers, ws.details, ws.selectedId, ws.terrainLayerId],
   );
 
   const handleToggleMock = (checked: boolean) => {
@@ -173,10 +194,11 @@ export function App() {
     <div className={styles.shell}>
       <aside className={styles.sidebar} aria-label="Каталог слоёв">
         <header className={styles.brand}>
-          <span className={styles.wordmark}>
-            {/* A corner of a topographic sheet frame with its alternating minute segments. */}
-            <span className={styles.mark} aria-hidden="true" />
-            GeoScan 3D
+          <span className={styles.logo}>
+            <span className={styles.logoPlate}>
+              <img src="/brand/geoscan-logo-light.png" alt="Geoscan" width={28} height={28} />
+            </span>
+            <span className={styles.wordmark}>GeoScan 3D</span>
           </span>
           <button
             type="button"
@@ -260,6 +282,8 @@ export function App() {
               apiBaseUrl={apiClient.getBaseUrl()}
               mockMode={mockMode}
               colormaps={colormapStops}
+              outlines={outlines}
+              theme={theme}
               globalTerrain={ws.globalTerrain}
               terrainLayerId={ws.terrainLayerId}
               terrainLayer={ws.terrainLayer}
@@ -304,6 +328,7 @@ export function App() {
               </h2>
               <p className={styles.inspectorPath}>{selected.relative_path}</p>
             </header>
+            {selected.status === "ready" && <ClassificationTree detail={selected} />}
             {selected.status === "ready" ? (
               <StyleControls
                 key={selected.id}
@@ -324,6 +349,7 @@ export function App() {
                   : (selected.status_message ?? "Слой недоступен")}
               </p>
             )}
+            <CrsPanel detail={selected} />
             <MetadataPanel key={`meta-${selected.id}`} detail={selected} params={selectedParams} />
           </>
         ) : ws.selectedId ? (

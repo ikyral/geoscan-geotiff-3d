@@ -21,7 +21,8 @@ services:
       CPL_LOG: ${CPL_LOG:-/dev/null}
     mem_limit: 2g
     volumes:
-      - ./tiff:/data/input:ro
+      # Jury dataset by default; point GEOTIFF_DIR elsewhere to scan another folder.
+      - ${GEOTIFF_DIR:-./data/tiff}:/data/input:ro
       - geoscan_storage:/data/storage
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/health"]

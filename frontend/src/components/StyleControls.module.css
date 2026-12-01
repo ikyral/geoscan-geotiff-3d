@@ -1,14 +1,14 @@
 .bandGrid {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .bandRow {
   display: grid;
   grid-template-columns: 88px minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   font-size: var(--step--1);
   color: var(--ink);
 }
@@ -16,7 +16,7 @@
 .channelName {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .channelR,
@@ -28,35 +28,35 @@
 }
 
 .channelR {
-  background: #c8352b;
+  background: var(--channel-r);
 }
 
 .channelG {
-  background: #2f8a3b;
+  background: var(--channel-g);
 }
 
 .channelB {
-  background: #2c5fb8;
+  background: var(--channel-b);
 }
 
 .presetGrid {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .colormapGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 10px;
+  gap: var(--sp-1) var(--sp-3);
 }
 
 .colormapOption {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 4px;
-  border-radius: 3px;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border-radius: var(--radius-control);
   border: 1px solid transparent;
   background: none;
   color: var(--ink-soft);
@@ -65,16 +65,23 @@
   cursor: pointer;
 }
 
-.colormapOption:hover {
+.colormapOption:hover:not(:disabled) {
+  background: var(--accent-soft);
   color: var(--ink);
-  border-color: var(--rule);
 }
 
-.colormapActive,
-.colormapActive:hover {
-  border-color: var(--pine);
-  background: var(--pine-tint);
-  color: var(--pine);
+.colormapOption:active:not(:disabled) {
+  border-color: var(--accent-ink);
+}
+
+.colormapOption:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.colormapActive {
+  border-color: var(--accent-ink);
+  color: var(--ink);
   font-weight: 600;
 }
 
@@ -94,13 +101,13 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
   align-items: end;
-  gap: 6px;
+  gap: var(--sp-2);
 }
 
 .legend {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-1);
   margin: 0;
 }
 
@@ -130,10 +137,10 @@
   grid-template-columns: 12px minmax(0, 1fr) auto 48px;
   grid-template-rows: auto 3px;
   align-items: center;
-  column-gap: 8px;
-  row-gap: 4px;
+  column-gap: var(--sp-2);
+  row-gap: var(--sp-1);
   width: 100%;
-  padding: 6px 4px;
+  padding: var(--sp-2) var(--sp-1);
   border: 0;
   border-bottom: 1px solid var(--rule);
   background: none;
@@ -146,7 +153,7 @@
   width: 12px;
   height: 12px;
   border-radius: 2px;
-  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  box-shadow: inset 0 0 0 1px var(--swatch-ring);
 }
 
 .categoryLabel {

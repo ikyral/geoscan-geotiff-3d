@@ -1,27 +1,70 @@
-/* Night survey tablet by default: spruce-slate panels around the dark globe, matching initialTheme(). */
-:root,
-:root[data-theme="dark"] {
-  color-scheme: dark;
+/*
+ * The only place with UI colors. Names are kept from the first design (paper = page background,
+ * sheet = panel, ink = text, brick = error); docs/design-tokens.md lists every pair with its
+ * contrast ratio. :root holds the light values, so a missing data-theme still renders correctly.
+ */
+:root {
+  color-scheme: light;
 
-  --paper: #1b2420;
-  --sheet: #232e29;
-  --ink: #e2e8e4;
-  --ink-soft: #b4bfb9;
-  --ink-faint: #96a39c;
-  --rule: #34413b;
-  --rule-strong: #4b5953;
-  --field-border: #6f7d76;
+  /* Surfaces */
+  --paper: #ffffff;
+  --sheet: #faf7f4;
+  /* Dividers between panel sections: decorative, not a UI boundary. */
+  --rule: #ede5de;
+  --rule-strong: #ddd2c8;
+  /* Borders of inputs, buttons and switches: 3:1 on both the page and the panel (WCAG 1.4.11). */
+  --field-border: #8c8178;
 
-  --pine: #6cc19f;
-  --pine-hover: #86d1b2;
-  --pine-tint: #203a30;
-  --on-pine: #10201a;
-  --ochre: #dcaa4e;
-  --brick: #f2927d;
-  --brick-tint: #3b2420;
+  /* Text */
+  --ink: #1f1b18;
+  --ink-soft: #6b625b;
+  /* Same value as --ink-soft: one secondary text level, kept as a name for existing rules. */
+  --ink-faint: #6b625b;
 
-  --space: #0d1210;
-  --shadow: rgba(0, 0, 0, 0.55);
+  /* Soft orange. The fill carries dark text; white on it would be 2.6:1. */
+  --accent: #e8875c;
+  --accent-hover: #d9744a;
+  --accent-soft: #fcebe2;
+  --on-accent: #1f1b18;
+  /* Orange for text, icons, indicators and focus rings: the fill itself is only 2.6:1 on white. */
+  --accent-ink: #ad4c26;
+  --focus-ring: var(--accent-ink);
+
+  /* Muted states: foreground and soft background. */
+  --brick: #a33a2b;
+  --brick-tint: #f9e6e1;
+  --warn: #80520f;
+  --warn-soft: #fbf0da;
+  --ok: #3a6643;
+  --ok-soft: #e6f0e4;
+
+  /* The logo PNG has its own white background: it sits on a plate in both themes. */
+  --logo-plate: #ffffff;
+  --logo-plate-border: #ede5de;
+
+  /* The globe area is black in both themes. */
+  --space: #000000;
+  --on-space: #b3b3b3;
+  /* Cesium credits are white text: this keeps them readable over a light basemap. */
+  --credit-bg: rgba(0, 0, 0, 0.65);
+
+  /* Chart and legend marks. */
+  --swatch-ring: rgba(0, 0, 0, 0.18);
+  --channel-r: #c8352b;
+  --channel-g: #2f8a3b;
+  --channel-b: #2c5fb8;
+
+  --shadow-overlay: 0 1px 2px rgba(31, 27, 24, 0.08);
+
+  /* 4 px grid. */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --radius-panel: 8px;
+  --radius-control: 6px;
+  --radius-sm: 3px;
 
   --font-sans: "Golos Text Variable", "Golos Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -32,34 +75,48 @@
   --step-1: 16px;
   --step-2: 19px;
 
-  accent-color: var(--pine);
+  accent-color: var(--accent-ink);
   scrollbar-color: var(--rule-strong) transparent;
 }
 
-/* Map-sheet palette: grey-green paper, dark ink, pine accent from topographic forest tint. */
 :root[data-theme="light"] {
   color-scheme: light;
+}
 
-  --paper: #eceeeb;
-  --sheet: #f8f9f7;
-  --ink: #1b2420;
-  --ink-soft: #4d5953;
-  /* 5.0:1 on paper: hints are small, they need AA contrast more than anything else. */
-  --ink-faint: #5c6761;
-  --rule: #d2d8d3;
-  --rule-strong: #a7b0aa;
-  /* Borders of inputs and buttons must reach 3:1 against the sheet (WCAG 1.4.11). */
-  --field-border: #7d8680;
+:root[data-theme="dark"] {
+  color-scheme: dark;
 
-  --pine: #145c4b;
-  --pine-hover: #0f4a3c;
-  --pine-tint: #dbe8e2;
-  --on-pine: #f4f8f6;
-  --ochre: #94600a;
-  --brick: #a8321f;
-  --brick-tint: #f5e1dc;
+  --paper: #121110;
+  --sheet: #1b1917;
+  --rule: #2c2824;
+  --rule-strong: #3a352f;
+  --field-border: #7d746c;
 
-  --shadow: rgba(13, 18, 16, 0.35);
+  --ink: #ede8e3;
+  --ink-soft: #a39a92;
+  --ink-faint: #a39a92;
+
+  --accent: #f0996f;
+  --accent-hover: #f5ad88;
+  --accent-soft: #3a271d;
+  --on-accent: #1f1b18;
+  --accent-ink: #f0996f;
+
+  --brick: #ec9f90;
+  --brick-tint: #3a201c;
+  --warn: #e0b66e;
+  --warn-soft: #35291a;
+  --ok: #a3c9a6;
+  --ok-soft: #1f2c21;
+
+  --logo-plate-border: #3a352f;
+
+  --swatch-ring: rgba(255, 255, 255, 0.3);
+  --channel-r: #e0766d;
+  --channel-g: #6cbf78;
+  --channel-b: #7aa2e8;
+
+  --shadow-overlay: none;
 }
 
 @supports not (scrollbar-color: auto) {
@@ -106,7 +163,7 @@ select {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible {
-  outline: 2px solid var(--pine);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -119,6 +176,8 @@ select:focus-visible {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    /* An infinite 0.01 ms animation would flicker every frame instead of standing still. */
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }

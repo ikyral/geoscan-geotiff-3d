@@ -11,44 +11,52 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-right: 1px solid var(--rule-strong);
-  background: var(--paper);
+  border-right: 1px solid var(--rule);
+  background: var(--sheet);
 }
 
 .brand {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--rule-strong);
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--rule);
+}
+
+.logo {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+/* The PNG has its own white background: on a plate it reads as a tile in both themes. */
+.logoPlate {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 2px;
+  border: 1px solid var(--logo-plate-border);
+  border-radius: var(--radius-control);
+  background: var(--logo-plate);
+}
+
+.logoPlate img {
+  display: block;
+  width: 28px;
+  height: 28px;
 }
 
 .wordmark {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
   font-size: var(--step-1);
   font-weight: 650;
-  letter-spacing: -0.01em;
 }
 
-/* 18 px corner of the sheet frame: two dark-light segments per side. */
-.mark {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-  border: 1px solid var(--ink);
-  background:
-    repeating-linear-gradient(90deg, var(--ink) 0 4px, transparent 4px 8px) top left / 100% 4px
-      no-repeat,
-    repeating-linear-gradient(180deg, var(--ink) 0 4px, transparent 4px 8px) top left / 4px 100%
-      no-repeat;
-}
-
-.themeToggle[aria-pressed="true"] {
-  border-color: var(--pine);
-  color: var(--pine);
+/* The label names the theme this switch turns on: the pressed state has to be visible, too. */
+.themeToggle[aria-pressed="true"],
+.themeToggle[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: var(--accent-ink);
+  background: var(--accent-soft);
 }
 
 .sidebarScroll {
@@ -60,8 +68,8 @@
 .footer {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 16px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4) var(--sp-3);
   border-top: 1px solid var(--rule);
   font-size: var(--step--1);
   color: var(--ink-soft);
@@ -70,14 +78,14 @@
 .status {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .statusDot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: var(--pine);
+  background: var(--ok);
   flex-shrink: 0;
 }
 
@@ -88,8 +96,12 @@
 .mockToggle {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   cursor: pointer;
+}
+
+.mockToggle:hover {
+  color: var(--accent-ink);
 }
 
 .inspector {
@@ -97,12 +109,12 @@
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
-  border-left: 1px solid var(--rule-strong);
-  background: var(--paper);
+  border-left: 1px solid var(--rule);
+  background: var(--sheet);
 }
 
 .inspectorHeader {
-  padding: 16px 16px 12px;
+  padding: var(--sp-4) var(--sp-4) var(--sp-3);
   border-bottom: 1px solid var(--rule);
 }
 
@@ -115,7 +127,7 @@
 }
 
 .inspectorPath {
-  margin: 4px 0 0;
+  margin: var(--sp-1) 0 0;
   font-size: var(--step--1);
   color: var(--ink-faint);
   overflow-wrap: anywhere;
@@ -134,13 +146,15 @@
   display: grid;
   place-items: center;
   margin: 0;
-  color: #c5cec9;
+  /* The globe area is dark in both themes: a theme token would vanish in one of them. */
+  color: var(--on-space);
   font-size: var(--step-0);
 }
 
 .placeholder {
   margin: 0;
-  padding: 16px;
+  overflow-wrap: anywhere;
+  padding: var(--sp-4);
   font-size: var(--step-0);
   color: var(--ink-soft);
 }
@@ -149,29 +163,50 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
-  padding: 10px 16px;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--brick);
   background: var(--brick-tint);
   color: var(--brick);
   font-size: var(--step--1);
 }
 
+/* A long file name without spaces must wrap, not push the buttons out of the sidebar. */
+.errorBanner > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .bannerActions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   flex-shrink: 0;
 }
 
 .bannerClose {
-  padding: 0 4px;
+  padding: 0 var(--sp-1);
   border: 0;
   background: none;
   color: inherit;
   font-size: 16px;
   line-height: 1;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+}
+
+.bannerClose:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--brick);
+}
+
+.bannerClose:active:not(:disabled) {
+  background: var(--rule-strong);
+  box-shadow: inset 0 0 0 1px var(--brick);
+}
+
+.bannerClose:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* The inspector becomes a drawer on narrow screens; these controls exist only there. */
@@ -200,7 +235,7 @@
     width: min(340px, 92vw);
     z-index: 10;
     display: none;
-    box-shadow: -4px 0 16px var(--shadow);
+    border-left: 1px solid var(--rule);
   }
 
   .inspector.inspectorOpen {
@@ -213,13 +248,13 @@
     top: 12px;
     right: 12px;
     z-index: 3;
-    box-shadow: 0 1px 3px var(--shadow);
+    border-color: var(--field-border);
   }
 
   .inspector .inspectorClose {
     display: inline-flex;
     align-self: flex-end;
-    margin: 10px 12px 0;
+    margin: var(--sp-3) var(--sp-3) 0;
   }
 }
 
@@ -235,6 +270,6 @@
 
   .sidebar {
     border-right: 0;
-    border-top: 1px solid var(--rule-strong);
+    border-top: 1px solid var(--rule);
   }
 }

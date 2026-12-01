@@ -338,3 +338,225 @@ describe("useLayerWorkspace in mock mode", () => {
     await waitFor(() => expect(result.current.flyTarget?.layer.id).toBe("mock-rgb-banjaluka"));
   });
 });
+
+describe("useLayerWorkspace races found in the second review", () => {
+  beforeEach(() => {
+    apiClient.setMockMode(false);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(apiClient, "getHealth").mockResolvedValue(HEALTH);
+    vi.spyOn(apiClient, "getPresets").mockResolvedValue(structuredClone(MOCK_PRESETS));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("clears the selection when the selected layer disappears from the list", async () => {
+    const kept = detailOf({ id: "kept" });
+    const gone = detailOf({ id: "gone" });
+    const list = vi
+      .spyOn(apiClient, "listLayers")
+      .mockResolvedValue([summaryOf(kept), summaryOf(gone)]);
+    vi.spyOn(apiClient, "getLayerDetail").mockImplementation(async (id) =>
+      structuredClone(id === "kept" ? kept : gone),
+    );
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.layers).toHaveLength(2));
+    act(() => result.current.selectLayer("gone"));
+    await waitFor(() => expect(result.current.selectedDetail?.id).toBe("gone"));
+
+    // The file was removed from the folder and "Обновить папку" pruned it.
+    list.mockResolvedValue([summaryOf(kept)]);
+    await act(() => result.current.retry());
+
+    expect(result.current.selectedId).toBeNull();
+  });
+
+  it("loads the detail of a selected layer whose processing ended in an error", async () => {
+    const pending = detailOf({ id: "bad", status: "converting", progress: 40 });
+    const failed = detailOf({ id: "bad", status: "error", status_message: "Файл повреждён" });
+    const other = detailOf({ id: "other" });
+    let current = pending;
+    vi.spyOn(apiClient, "listLayers").mockImplementation(async () => [
+      summaryOf(other),
+      summaryOf(current),
+    ]);
+    vi.spyOn(apiClient, "getLayerDetail").mockImplementation(async (id) =>
+      structuredClone(id === "other" ? other : current),
+    );
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.details.other).toBeDefined());
+    act(() => result.current.selectLayer("bad"));
+    await waitFor(() => expect(result.current.details.bad?.status).toBe("converting"));
+
+    current = failed;
+    await act(() => result.current.retry());
+
+    await waitFor(() => expect(result.current.selectedDetail?.status).toBe("error"));
+  });
+
+  it("treats 404 on delete as already deleted and sends one request for a double click", async () => {
+    const uploaded = detailOf({ id: "up-404", source: "uploaded" });
+    vi.spyOn(apiClient, "listLayers").mockResolvedValue([summaryOf(uploaded)]);
+    vi.spyOn(apiClient, "getLayerDetail").mockResolvedValue(structuredClone(uploaded));
+    const remove = vi
+      .spyOn(apiClient, "deleteLayer")
+      .mockRejectedValue(new ApiError(404, "Layer not found."));
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.layers).toHaveLength(1));
+
+    vi.mocked(apiClient.listLayers).mockResolvedValue([]);
+    await act(() =>
+      Promise.all([result.current.deleteLayer("up-404"), result.current.deleteLayer("up-404")]),
+    );
+
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(result.current.layers).toHaveLength(0);
+    expect(result.current.error).toBeNull();
+  });
+
+  it("does not bring back a layer deleted while its poll request was in flight", async () => {
+    const pending = detailOf({ id: "poll-del", status: "converting", source: "uploaded" });
+    vi.spyOn(apiClient, "listLayers").mockResolvedValue([summaryOf(pending)]);
+    let answer: ((d: LayerDetail) => void) | undefined;
+    vi.spyOn(apiClient, "getLayerDetail").mockImplementation(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    vi.spyOn(apiClient, "deleteLayer").mockResolvedValue(undefined);
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.layers).toHaveLength(1));
+    await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS));
+    expect(answer).toBeDefined();
+
+    vi.mocked(apiClient.listLayers).mockResolvedValue([]);
+    await act(() => result.current.deleteLayer("poll-del"));
+    await act(async () => answer?.(structuredClone(pending)));
+
+    expect(result.current.details["poll-del"]).toBeUndefined();
+    expect(result.current.renderParams["poll-del"]).toBeUndefined();
+  });
+
+  it("stops polling processing layers while the server is offline", async () => {
+    const pending = detailOf({ id: "conv-off", status: "converting" });
+    let online = true;
+    const maybe = <T>(value: T) =>
+      online ? Promise.resolve(value) : Promise.reject(new ApiError(0, "Нет связи с сервером"));
+    vi.mocked(apiClient.getHealth).mockImplementation(() => maybe(HEALTH));
+    vi.spyOn(apiClient, "listLayers").mockImplementation(() => maybe([summaryOf(pending)]));
+    const detail = vi
+      .spyOn(apiClient, "getLayerDetail")
+      .mockImplementation(() => maybe(structuredClone(pending)));
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.layers).toHaveLength(1));
+    online = false;
+    await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS));
+    await waitFor(() => expect(result.current.offline).toBe(true));
+
+    const before = detail.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3));
+
+    expect(detail.mock.calls.length).toBe(before);
+  });
+
+  it("does not take the selection away after a reconnect", async () => {
+    const first = detailOf({ id: "first" });
+    const mine = detailOf({ id: "mine", source: "uploaded" });
+    let online = true;
+    const maybe = <T>(value: T) =>
+      online ? Promise.resolve(value) : Promise.reject(new ApiError(502, "HTTP 502"));
+    vi.mocked(apiClient.getHealth).mockImplementation(() => maybe(HEALTH));
+    // An empty catalog at start: the initial pick is still unspent.
+    let layers: LayerSummary[] = [];
+    vi.spyOn(apiClient, "listLayers").mockImplementation(() => maybe(layers));
+    vi.spyOn(apiClient, "getLayerDetail").mockImplementation(async (id) =>
+      structuredClone(id === "mine" ? mine : first),
+    );
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.listLoaded).toBe(true));
+    layers = [summaryOf(first), summaryOf(mine)];
+    await act(async () => result.current.handleUploaded([summaryOf(mine)]));
+    await waitFor(() => expect(result.current.selectedId).toBe("mine"));
+
+    online = false;
+    await act(() => result.current.retry());
+    online = true;
+    await act(() => vi.advanceTimersByTimeAsync(RECONNECT_INTERVAL_MS));
+
+    await waitFor(() => expect(result.current.offline).toBe(false));
+    expect(result.current.selectedId).toBe("mine");
+  });
+
+  it("does not announce an upload as ready from a stale in-flight detail", async () => {
+    const pending = detailOf({ id: "slow", status: "converting", source: "uploaded" });
+    vi.spyOn(apiClient, "listLayers").mockResolvedValue([]);
+    // The detail request started while converting still answers "converting".
+    vi.spyOn(apiClient, "getLayerDetail").mockResolvedValue(structuredClone(pending));
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.health).not.toBeNull());
+    vi.mocked(apiClient.listLayers).mockResolvedValue([{ ...summaryOf(pending), status: "ready" }]);
+    act(() => result.current.handleUploaded([summaryOf(pending)]));
+
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(result.current.toasts.map((t) => t.text).join()).not.toMatch(/готов/);
+    expect(result.current.viewState.slow?.visible).not.toBe(true);
+  });
+});
+
+describe("useLayerWorkspace items of the first audit without a test", () => {
+  beforeEach(() => {
+    apiClient.setMockMode(false);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(apiClient, "getHealth").mockResolvedValue(HEALTH);
+    vi.spyOn(apiClient, "getPresets").mockResolvedValue(structuredClone(MOCK_PRESETS));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("M11: skips poll ticks while the tab is hidden and resumes when it is back", async () => {
+    const pending = detailOf({ id: "bg", status: "converting" });
+    vi.spyOn(apiClient, "listLayers").mockResolvedValue([summaryOf(pending)]);
+    const detail = vi
+      .spyOn(apiClient, "getLayerDetail")
+      .mockResolvedValue(structuredClone(pending));
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.layers).toHaveLength(1));
+    await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3));
+    expect(detail).not.toHaveBeenCalled();
+
+    visibility.mockReturnValue("visible");
+    await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS));
+    expect(detail).toHaveBeenCalledWith("bg");
+  });
+
+  it("asks for one detail when selecting and showing a layer at the same moment", async () => {
+    const layer = detailOf({ id: "dup" });
+    const other = detailOf({ id: "other" });
+    vi.spyOn(apiClient, "listLayers").mockResolvedValue([summaryOf(other), summaryOf(layer)]);
+    const detail = vi
+      .spyOn(apiClient, "getLayerDetail")
+      .mockImplementation(async (id) => structuredClone(id === "dup" ? layer : other));
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.details.other).toBeDefined());
+    act(() => {
+      result.current.selectLayer("dup");
+      result.current.toggleVisible("dup", true);
+    });
+
+    await waitFor(() => expect(result.current.details.dup).toBeDefined());
+    expect(detail.mock.calls.filter(([id]) => id === "dup")).toHaveLength(1);
+  });
+});
