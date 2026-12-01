@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import numpy as np
 import pytest
 import rasterio
+from httpx import AsyncClient
 from pyproj import Geod
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
@@ -153,3 +155,28 @@ def test_all_nodata_custom_dem_keeps_full_footprint(tmp_path: Path) -> None:
     assert detail.bounds_wgs84 is not None
     west, _, east, _ = detail.bounds_wgs84
     assert 147.7 < west < east < 147.9
+
+
+async def _wait_ready(client: AsyncClient, layer_id: str) -> dict[str, object]:
+    for _ in range(100):
+        body = (await client.get(f"/api/layers/{layer_id}")).json()
+        if body["status"] in ("ready", "error"):
+            return dict(body)
+        await asyncio.sleep(0.05)
+    raise AssertionError("layer never became ready")
+
+
+async def test_point_query_reads_value_at_default_pulkovo_position(
+    api_client: AsyncClient, tmp_path: Path
+) -> None:
+    _write_custom_dem(tmp_path / "input" / "msk.tif", MSK_WKT)
+    await api_client.post("/api/layers/rescan")
+    layer_id = (await api_client.get("/api/layers")).json()[0]["id"]
+    detail = await _wait_ready(api_client, layer_id)
+    assert detail["status"] == "ready"
+    assert detail["datum_shift"]["source"] == "default"  # type: ignore[index]
+
+    lon, lat = _center(detail["bounds_wgs84"])  # type: ignore[arg-type]
+    point = await api_client.get(f"/api/layers/{layer_id}/point", params={"lon": lon, "lat": lat})
+    assert point.status_code == 200
+    assert point.json()["band_values"]["b1"] == pytest.approx(812.5)
