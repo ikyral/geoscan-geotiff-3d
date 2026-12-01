@@ -194,7 +194,13 @@ export function App() {
       <aside className={styles.sidebar} aria-label="Каталог слоёв">
         <header className={styles.brand}>
           <span className={styles.logoCrop}>
-            <img src="/brand/geoscan.png" alt="Geoscan" width={306} height={229} />
+            {/* Dark letters vanish on the dark sheet: the same file with white letters, orange A kept. */}
+            <img
+              src={theme === "dark" ? "/brand/geoscan-white.png" : "/brand/geoscan.png"}
+              alt="Geoscan"
+              width={306}
+              height={229}
+            />
           </span>
           <button
             type="button"

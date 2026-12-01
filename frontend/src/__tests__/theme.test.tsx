@@ -77,4 +77,18 @@ describe("theme", () => {
     expect(screen.queryByText("GeoScan 3D")).toBeNull();
     expect(screen.getByRole("button", { name: "Тёмная тема" })).toBeInTheDocument();
   });
+
+  it("uses the white-letter logo in the dark theme, where dark letters would vanish", async () => {
+    apiClient.setMockMode(true);
+    render(<App />);
+    await screen.findByText("Демо-данные, готово слоёв: 11");
+    const toggle = screen.getByRole("button", { name: "Тёмная тема" });
+    const logo = () => screen.getByRole("img", { name: "Geoscan" });
+
+    expect(logo()).toHaveAttribute("src", "/brand/geoscan.png");
+    fireEvent.click(toggle);
+    expect(logo()).toHaveAttribute("src", "/brand/geoscan-white.png");
+    fireEvent.click(toggle);
+    expect(logo()).toHaveAttribute("src", "/brand/geoscan.png");
+  });
 });

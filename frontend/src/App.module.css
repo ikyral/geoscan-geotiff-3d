@@ -24,9 +24,9 @@
   border-bottom: 1px solid var(--rule);
 }
 
-/* The PNG has wide transparent margins: show only the frame around the lettering (x 99..447, y 177..229 of 550x412), scaled to 30 px tall. */
 /* geoscan.png is 550x412 with transparent margins; the wordmark, anti-aliased edges included,
-   is the box x 98..448, y 176..230. Only that box is shown, 30 px tall, the file is untouched. */
+   is the box x 98..448, y 176..230. Only that box is shown, 30 px tall. geoscan-white.png
+   (dark theme) is the same file with the dark letters turned white. */
 .logoCrop {
   --logo-scale: calc(30 / 54);
   position: relative;
