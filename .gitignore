@@ -7,9 +7,7 @@ task/
 # Runtime storage & databases
 data/
 storage/
-*.db
-*.db-shm
-*.db-wal
+*.db*
 
 # Environment files
 .env
@@ -29,7 +27,7 @@ htmlcov/
 
 # Node / Frontend
 node_modules/
-frontend/dist/
+dist/
 frontend/coverage/
 *.tsbuildinfo
 
@@ -37,3 +35,4 @@ frontend/coverage/
 .DS_Store
 *.swp
 *.swo
+docs/screenshots/

@@ -7,11 +7,24 @@ import {
   parseRescale,
   parseStops,
   sampleRgbStops,
+  writeRgbStops,
 } from "../utils/colormap";
-import { formatBytes, formatCoordinates, formatPercent, pluralTiles } from "../utils/format";
+import { formatBytes, formatPercent, pluralTiles } from "../utils/format";
 import { buildQuickPresets, detectBandRoles, validateExpression } from "../utils/spectral";
 
-const micasense = MOCK_LAYERS.find((l) => l.raster_kind === "multispectral")!;
+const micasenseFile = MOCK_LAYERS.find((l) => l.name === "Micasence_REDEDGE.tif")!;
+/** The jury file has no band names; a camera that writes them gets roles from the text. */
+const BAND_NAMES = [
+  "Blue (475 nm)",
+  "Green (560 nm)",
+  "Red (668 nm)",
+  "Red Edge (717 nm)",
+  "NIR (840 nm)",
+];
+const micasense = {
+  ...micasenseFile,
+  bands_stats: micasenseFile.bands_stats.map((s, i) => ({ ...s, description: BAND_NAMES[i] })),
+};
 
 describe("colormap utils", () => {
   it("round-trips per-band rescale strings and skips garbage", () => {
@@ -44,6 +57,11 @@ describe("colormap utils", () => {
   it("interpolates gradient stops", () => {
     expect(sampleRgbStops(parseStops(["#000000", "#FFFFFF"]), 0.5)).toEqual([128, 128, 128]);
     expect(sampleRgbStops(parseStops(["#FF0000"]), 0.3)).toEqual([255, 0, 0]);
+
+    const buf = new Uint8ClampedArray(8);
+    writeRgbStops(parseStops(["#000000", "#FFFFFF"]), 0.5, buf, 0);
+    writeRgbStops(parseStops(["#FF0000"]), 0.3, buf, 4);
+    expect(Array.from(buf)).toEqual([128, 128, 128, 0, 255, 0, 0, 0]);
   });
 });
 
@@ -132,6 +150,7 @@ describe("spectral utils", () => {
     expect(validateExpression("b1(b2)", 6)).toMatch(/Пропущен оператор/);
     expect(validateExpression("b1*/b2", 6)).toMatch(/без левого операнда/);
     expect(validateExpression("b1+()", 6)).toMatch(/Пустые скобки/);
+    expect(validateExpression("b01+b2", 6)).toMatch(/без нуля в начале/);
   });
 });
 
@@ -149,11 +168,6 @@ describe("format utils", () => {
       "тайлов",
       "тайла",
     ]);
-  });
-
-  it("writes coordinates with hemisphere letters and a decimal comma", () => {
-    expect(formatCoordinates(44.7701234, 17.1801234)).toBe("44,77012° с. ш., 17,18012° в. д.");
-    expect(formatCoordinates(-33.9, -70.65)).toBe("33,90000° ю. ш., 70,65000° з. д.");
   });
 
   it("shows tiny files in bytes instead of 0,0 КБ", () => {

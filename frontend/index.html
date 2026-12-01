@@ -4,21 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
-    <!-- Inline, so the browser does not ask for a missing /favicon.ico (a 404 in the console). -->
-    <link
-      rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23f26b1d'/%3E%3C/svg%3E"
-    />
+    <link rel="icon" type="image/png" href="/brand/geoscan.png" />
     <script>
-      // Before the stylesheets: the dark default must not flash light while the bundle loads.
+      // Before the stylesheets: the theme must be set before first paint, or the page flashes.
       // Mirrors initialTheme() and THEME_STORAGE_KEY in src/utils/theme.ts.
-      try {
-        document.documentElement.dataset.theme =
-          localStorage.getItem("geoscan-theme") === "light" ? "light" : "dark";
-      } catch (e) {
-        document.documentElement.dataset.theme = "dark";
-      }
+      (function () {
+        var theme = "light";
+        try {
+          theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        } catch (e) {}
+        try {
+          var saved = localStorage.getItem("geoscan-theme");
+          if (saved === "light" || saved === "dark") theme = saved;
+        } catch (e) {}
+        document.documentElement.dataset.theme = theme;
+      })();
     </script>
+    <link rel="preconnect" href="https://server.arcgisonline.com" crossorigin />
+    <link rel="preconnect" href="https://s3.amazonaws.com" crossorigin />
     <title>GeoScan 3D: просмотр GeoTIFF на глобусе</title>
   </head>
   <body>

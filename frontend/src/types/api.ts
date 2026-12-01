@@ -123,7 +123,8 @@ export interface ClassificationStep {
 
 /**
  * Where the TOWGS84 parameters come from: the file itself, Pulkovo 1942 defaults for a custom
- * CRS on the Krassovsky ellipsoid, manual input, or nowhere (unknown shift, nothing applied).
+ * CRS on the Krassovsky ellipsoid, manual input (layers stored by an earlier version; no longer
+ * produced), or nowhere (unknown shift, nothing applied).
  */
 export type DatumShiftSource = "file" | "default" | "user" | "none";
 
@@ -135,10 +136,6 @@ export interface DatumShift {
   /** Ground offset at the raster center caused by the shift. */
   shift_meters: number | null;
   warning: string | null;
-}
-
-export interface DatumShiftUpdate {
-  towgs84: number[] | null;
 }
 
 export interface HealthResponse {
@@ -176,13 +173,4 @@ export interface RescanResponse {
   discovered: number;
   already_indexed: number;
   queued_for_cog: number;
-}
-
-export interface PointQueryResponse {
-  layer_id: string;
-  lon: number;
-  lat: number;
-  band_values: Record<string, number | null>;
-  expression_value: number | null;
-  category_label: string | null;
 }

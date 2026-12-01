@@ -1,9 +1,7 @@
 import type {
-  DatumShift,
   HealthResponse,
   LayerDetail,
   LayerSummary,
-  PointQueryResponse,
   PresetsResponse,
   RescanResponse,
   UploadResponse,
@@ -218,6 +216,9 @@ export class ApiClient {
     signal?: AbortSignal,
   ): Promise<UploadResponse> {
     if (this.mockMode) {
+      if (signal?.aborted) {
+        throw new ApiError(0, UPLOAD_CANCELLED);
+      }
       onProgress?.(0.5);
       const added: LayerSummary[] = files.map((file, idx) => {
         const id = `mock-upload-${Date.now()}-${idx}`;
@@ -308,75 +309,6 @@ export class ApiClient {
     await this.request<void>(`/api/layers/${encodeURIComponent(layerId)}`, {
       method: "DELETE",
     });
-  }
-
-  /**
-   * Manual TOWGS84 for a layer in a custom CRS; `null` restores the automatic choice. The
-   * server recomputes the WGS84 bounds and drops its tile cache for the layer.
-   */
-  async updateLayerDatum(layerId: string, towgs84: number[] | null): Promise<LayerDetail> {
-    if (this.mockMode) {
-      const layer = this.findMockLayer(layerId);
-      if (!layer.processing_flags.is_custom_crs) {
-        throw new ApiError(
-          400,
-          "Сдвиг датума меняется только для нестандартной системы координат.",
-        );
-      }
-      const original = MOCK_LAYERS.find((item) => item.id === layerId)?.datum_shift ?? null;
-      const manual: DatumShift = {
-        source: "user",
-        towgs84: [...(towgs84 ?? [])],
-        label: "Параметры заданы вручную",
-        shift_meters: null,
-        warning: null,
-      };
-      layer.datum_shift = towgs84 ? manual : original && structuredClone(original);
-      return structuredClone(layer);
-    }
-    return this.request<LayerDetail>(`/api/layers/${encodeURIComponent(layerId)}/datum`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ towgs84 }),
-    });
-  }
-
-  async queryPoint(
-    layerId: string,
-    lon: number,
-    lat: number,
-    expression?: string,
-    signal?: AbortSignal,
-  ): Promise<PointQueryResponse> {
-    if (this.mockMode) {
-      const layer = this.findMockLayer(layerId);
-      const frac = (band: number) => Math.abs(Math.sin(lon * 997 + lat * 613 + band));
-      const bandValues: Record<string, number | null> = {};
-      for (const band of layer.data_bands) {
-        const stat = layer.bands_stats.find((s) => s.band_index === band);
-        const value = stat ? stat.p2 + frac(band) * (stat.p98 - stat.p2) : frac(band) * 255;
-        bandValues[`b${band}`] = Number(value.toFixed(2));
-      }
-      const categories = layer.categories ?? [];
-      const category = categories.length
-        ? categories[Math.floor(frac(0) * categories.length) % categories.length]
-        : null;
-      if (category) bandValues.b1 = category.value;
-      return {
-        layer_id: layerId,
-        lon,
-        lat,
-        band_values: bandValues,
-        expression_value: expression ? Number((frac(7) * 1.1 - 0.2).toFixed(3)) : null,
-        category_label: category?.label ?? null,
-      };
-    }
-    const qs = new URLSearchParams({ lon: String(lon), lat: String(lat) });
-    if (expression) qs.set("expression", expression);
-    return this.request<PointQueryResponse>(
-      `/api/layers/${encodeURIComponent(layerId)}/point?${qs.toString()}`,
-      { signal },
-    );
   }
 }
 

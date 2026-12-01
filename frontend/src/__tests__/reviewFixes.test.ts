@@ -1,0 +1,191 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError, apiClient, describeError } from "../api/client";
+import { MOCK_LAYERS, MOCK_PRESETS } from "../api/mockData";
+import { MAX_POLL_FAILURES, POLL_INTERVAL_MS, useLayerWorkspace } from "../hooks/useLayerWorkspace";
+import type { HealthResponse, LayerDetail, LayerSummary } from "../types/api";
+import { buildQuickPresets, validateExpression } from "../utils/spectral";
+
+const HEALTH: HealthResponse = {
+  status: "ok",
+  version: "0.1.0",
+  gdal_version: "3.12",
+  layers_ready: 1,
+};
+
+const byName = (name: string): LayerDetail => {
+  const layer = MOCK_LAYERS.find((l) => l.name === name);
+  if (!layer) throw new Error(`no mock layer ${name}`);
+  return structuredClone(layer);
+};
+
+function detailOf(overrides: Partial<LayerDetail>): LayerDetail {
+  return { ...structuredClone(MOCK_LAYERS[1]), ...overrides };
+}
+
+const summaryOf = (detail: LayerDetail): LayerSummary => ({ ...detail });
+
+describe("jury files in demo data: classification, alpha mask, indices", () => {
+  it("Micasense: NIR is band 5 (B,G,R,RE,NIR), alpha 6 is a mask, not data", () => {
+    const layer = byName("Micasence_REDEDGE.tif");
+    expect(layer.raster_kind).toBe("multispectral");
+    expect(layer.complexity_tier).toBe("complex");
+    expect(layer.data_bands).toEqual([1, 2, 3, 4, 5]);
+    expect(layer.alpha_band).toBe(6);
+    const presets = Object.fromEntries(layer.spectral_presets.map((p) => [p.id, p]));
+    expect(presets.ndvi.expression).toBe("(b5-b3)/(b5+b3)");
+    expect(presets.ndre.expression).toBe("(b5-b4)/(b5+b4)");
+    expect(presets.ndvi.rescale).toBe("-0.03,0.36");
+    const step = (layer.classification_trace ?? []).find((s) => s.id === "nir_rededge");
+    expect(step?.evidence).toMatch(/NIR = канал 5, RedEdge = канал 4/);
+    // One-click buttons take the layer's own presets, not a guess from band names.
+    const quick = Object.fromEntries(
+      buildQuickPresets(layer, MOCK_PRESETS.expressions).map((p) => [p.id, p]),
+    );
+    expect(quick.ndvi.params?.expression).toBe("(b5-b3)/(b5+b3)");
+  });
+
+  it("CIR: alpha band 4 masks the 65535 background, stretch and NDVI come from α>0", () => {
+    const layer = byName("15 квартал 10 выдел ОРТО CIR.tif");
+    expect(layer.alpha_band).toBe(4);
+    expect(layer.data_bands).toEqual([1, 2, 3]);
+    for (const stat of layer.bands_stats) {
+      expect(stat.p98).toBeLessThan(65535);
+      expect(stat.valid_percent).toBeLessThan(1);
+    }
+    const ndvi = layer.spectral_presets.find((p) => p.id === "ndvi");
+    expect(ndvi?.expression).toBe("(b1-b2)/(b1+b2)");
+    expect(ndvi?.rescale).toBe("-0.03,0.18");
+  });
+
+  it("Thermal: the 16-bit alpha is not a data band; stretch p2–p98 = 8175…8312", () => {
+    const layer = byName("Thermal_Gray.tif");
+    expect(layer.raster_kind).toBe("single_band_continuous");
+    expect(layer.sub_kind).toBe("thermal");
+    expect(layer.data_bands).toEqual([1]);
+    expect(layer.alpha_band).toBe(2);
+    expect(layer.default_render_params.rescale).toBe("8175,8312");
+  });
+
+  it("Magadan: custom CRS without valid pixels keeps the Pulkovo default shift", () => {
+    const layer = byName("P376_2207_MagadanNatalka_DEM-1-8.tif");
+    expect(layer.processing_flags.is_custom_crs).toBe(true);
+    expect(layer.bands_stats[0].valid_percent).toBe(0);
+    expect(layer.datum_shift?.source).toBe("default");
+    expect(layer.datum_shift?.shift_meters).toBeCloseTo(126.9, 1);
+  });
+
+  it("index expressions accept only existing bands", () => {
+    expect(validateExpression("(b5-b3)/(b5+b3)", 6)).toBeNull();
+    expect(validateExpression("(b7-b3)/(b7+b3)", 6)).not.toBeNull();
+    expect(validateExpression("b0+1", 6)).not.toBeNull();
+    expect(validateExpression("__import__('os')", 6)).not.toBeNull();
+  });
+});
+
+describe("error texts for 400 / 413 / 500", () => {
+  it("keeps the code for client errors and hides server internals", () => {
+    expect(describeError(new ApiError(400, "Invalid expression"), "Не удалось")).toBe(
+      "Не удалось (ошибка 400)",
+    );
+    expect(describeError(new ApiError(413, "<html>413</html>"), "Не удалось")).toBe(
+      "Не удалось (ошибка 413)",
+    );
+    expect(describeError(new ApiError(500, "Traceback ..."), "Не удалось")).toMatch(
+      /Сервер временно недоступен \(ошибка 500\)/,
+    );
+  });
+});
+
+describe("useLayerWorkspace races and polling", () => {
+  beforeEach(() => {
+    apiClient.setMockMode(false);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(apiClient, "getHealth").mockResolvedValue(HEALTH);
+    vi.spyOn(apiClient, "getPresets").mockResolvedValue(structuredClone(MOCK_PRESETS));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("stops polling a layer whose status keeps failing with 400 and says so", async () => {
+    const pending = detailOf({ id: "bad-poll", name: "кривой файл.tif", status: "converting" });
+    vi.spyOn(apiClient, "listLayers").mockResolvedValue([summaryOf(pending)]);
+    const detail = vi
+      .spyOn(apiClient, "getLayerDetail")
+      .mockRejectedValue(new ApiError(400, "Bad request"));
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.layers).toHaveLength(1));
+    for (let i = 0; i < MAX_POLL_FAILURES; i += 1) {
+      await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS));
+    }
+    await waitFor(() => expect(result.current.error).toMatch(/кривой файл\.tif.*ошибка 400/));
+
+    const calls = detail.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 4));
+    expect(detail.mock.calls.length).toBe(calls);
+  });
+
+  it("a 500 while polling switches to offline mode instead of a silent loop", async () => {
+    const pending = detailOf({ id: "srv-500", status: "converting" });
+    const list = vi.spyOn(apiClient, "listLayers").mockResolvedValue([summaryOf(pending)]);
+    vi.spyOn(apiClient, "getLayerDetail").mockRejectedValue(new ApiError(500, "HTTP 500"));
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.layers).toHaveLength(1));
+    list.mockRejectedValue(new ApiError(500, "HTTP 500"));
+    await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS));
+    await waitFor(() => expect(result.current.offline).toBe(true));
+  });
+
+  it("stops polling a layer whose status keeps failing with 500 while the list still works", async () => {
+    const pending = detailOf({ id: "broken-row", name: "битая запись.tif", status: "converting" });
+    vi.spyOn(apiClient, "listLayers").mockResolvedValue([summaryOf(pending)]);
+    const detail = vi
+      .spyOn(apiClient, "getLayerDetail")
+      .mockRejectedValue(new ApiError(500, "HTTP 500"));
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.layers).toHaveLength(1));
+    for (let i = 0; i < MAX_POLL_FAILURES; i += 1) {
+      await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS));
+    }
+    await waitFor(() => expect(result.current.error).toMatch(/битая запись\.tif.*ошибка 500/));
+    expect(result.current.offline).toBe(false);
+
+    const calls = detail.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 4));
+    expect(detail.mock.calls.length).toBe(calls);
+  });
+
+  it("a list answer sent before a delete does not bring the layer back", async () => {
+    const layer = detailOf({ id: "del-race", status: "ready" });
+    let answerStale: ((list: LayerSummary[]) => void) | undefined;
+    const list = vi.spyOn(apiClient, "listLayers").mockResolvedValue([summaryOf(layer)]);
+    vi.spyOn(apiClient, "getLayerDetail").mockResolvedValue(structuredClone(layer));
+    vi.spyOn(apiClient, "deleteLayer").mockResolvedValue(undefined);
+
+    const { result } = renderHook(() => useLayerWorkspace(false));
+    await waitFor(() => expect(result.current.layers).toHaveLength(1));
+
+    // A refresh (rescan, poll) is in flight when the user deletes the layer.
+    list.mockImplementationOnce(() => new Promise((resolve) => (answerStale = resolve)));
+    let pendingRefresh: Promise<unknown> | undefined;
+    act(() => {
+      pendingRefresh = result.current.retry();
+    });
+    list.mockResolvedValue([]);
+    await act(() => result.current.deleteLayer("del-race"));
+    expect(result.current.layers).toHaveLength(0);
+
+    await act(async () => {
+      answerStale?.([summaryOf(layer)]);
+      await pendingRefresh;
+    });
+    expect(result.current.layers).toHaveLength(0);
+  });
+});

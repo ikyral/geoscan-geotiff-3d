@@ -31,7 +31,7 @@
 
 ## Архитектура и быстрый запуск
 
-Решение построено на гибридной архитектуре **Zero-Copy / Cloud Optimized GeoTIFF (COG) + динамический XYZ-тайлер (`FastAPI` + `rasterio`/`rio-tiler`/`rio-cogeo`) + `CesiumJS`** без необходимости платного токена Cesium Ion.
+Решение построено на гибридной архитектуре **Zero-Copy / Cloud Optimized GeoTIFF (COG) + динамический XYZ/Terrain-тайлер (`FastAPI` + `rasterio`/`rio-tiler`/`rio-cogeo`) + `CesiumJS`** без необходимости платного токена Cesium Ion. Поддерживаются как 2D-растровые слои (`WebMercatorQuad` PNG), так и настоящий 3D-рельеф по ЦМР (`GeographicTilingScheme` Float32 heightmaps с наклоном камеры).
 
 Подробное обоснование технологий, таксономия классификации GeoTIFF и схемы потоков данных описаны в [docs/architecture.md](docs/architecture.md), а замороженный API-контракт — в [contracts/openapi.json](contracts/openapi.json).
 
@@ -73,6 +73,8 @@ VITE_API_MOCK=true npm run dev
 # Для работы с локальным бэкендом на :8000:
 npm run dev
 ```
+Тема интерфейса (светлая или тёмная) берётся из системных настроек, выбор в шапке запоминается. Цвета и контраст описаны в [docs/design-tokens.md](docs/design-tokens.md).
+
 Проверки качества и сборка:
 ```bash
 npm run lint

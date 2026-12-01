@@ -13,9 +13,13 @@ services:
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       TILE_CACHE_SIZE: ${TILE_CACHE_SIZE:-512}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:8080}
-      GDAL_CACHEMAX: ${GDAL_CACHEMAX:-512}
-      GDAL_NUM_THREADS: ${GDAL_NUM_THREADS:-ALL_CPUS}
-      VSI_CACHE: ${VSI_CACHE:-TRUE}
+      GDAL_CACHEMAX: ${GDAL_CACHEMAX:-256}
+      GDAL_NUM_THREADS: ${GDAL_NUM_THREADS:-1}
+      VSI_CACHE: ${VSI_CACHE:-FALSE}
+      GDAL_DISABLE_READDIR_ON_OPEN: ${GDAL_DISABLE_READDIR_ON_OPEN:-EMPTY_DIR}
+      GDAL_PAM_ENABLED: ${GDAL_PAM_ENABLED:-NO}
+      CPL_LOG: ${CPL_LOG:-/dev/null}
+    mem_limit: 2g
     volumes:
       # Jury dataset by default; point GEOTIFF_DIR elsewhere to scan another folder.
       - ${GEOTIFF_DIR:-./data/tiff}:/data/input:ro
@@ -39,6 +43,7 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    mem_limit: 512m
 
 volumes:
   geoscan_storage:

@@ -1,8 +1,10 @@
 .shell {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr) 340px;
+  grid-template-rows: auto minmax(0, 1fr);
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   background: var(--paper);
 }
 
@@ -10,22 +12,40 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-right: 1px solid var(--rule-strong);
-  background: var(--paper);
+  border-right: 1px solid var(--rule);
+  background: var(--sheet);
 }
 
 .brand {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--rule-strong);
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--rule);
+  background: var(--sheet);
 }
 
-.wordmark {
-  font-size: var(--step-1);
-  font-weight: 650;
+/* geoscan.png is 550x412 with transparent margins; the wordmark, anti-aliased edges included,
+   is the box x 98..448, y 176..230. Only that box is shown, 30 px tall. geoscan-white.png
+   (dark theme) is the same file with the dark letters turned white. */
+.logoCrop {
+  --logo-scale: calc(30 / 54);
+  position: relative;
+  flex-shrink: 0;
+  overflow: hidden;
+  width: calc(350px * var(--logo-scale));
+  height: 30px;
+}
+
+.logoCrop img {
+  position: absolute;
+  left: calc(-98px * var(--logo-scale));
+  top: calc(-176px * var(--logo-scale));
+  width: calc(550px * var(--logo-scale));
+  height: calc(412px * var(--logo-scale));
+  max-width: none;
 }
 
 .sidebarScroll {
@@ -37,8 +57,8 @@
 .footer {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 16px 12px;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4) var(--sp-3);
   border-top: 1px solid var(--rule);
   font-size: var(--step--1);
   color: var(--ink-soft);
@@ -47,14 +67,14 @@
 .status {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 
 .statusDot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--ok);
   flex-shrink: 0;
 }
 
@@ -65,8 +85,12 @@
 .mockToggle {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-2);
   cursor: pointer;
+}
+
+.mockToggle:hover {
+  color: var(--accent-ink);
 }
 
 .inspector {
@@ -74,12 +98,12 @@
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
-  border-left: 1px solid var(--rule-strong);
-  background: var(--paper);
+  border-left: 1px solid var(--rule);
+  background: var(--sheet);
 }
 
 .inspectorHeader {
-  padding: 16px 16px 12px;
+  padding: var(--sp-4) var(--sp-4) var(--sp-3);
   border-bottom: 1px solid var(--rule);
 }
 
@@ -92,7 +116,7 @@
 }
 
 .inspectorPath {
-  margin: 4px 0 0;
+  margin: var(--sp-1) 0 0;
   font-size: var(--step--1);
   color: var(--ink-faint);
   overflow-wrap: anywhere;
@@ -112,14 +136,14 @@
   place-items: center;
   margin: 0;
   /* The globe area is dark in both themes: a theme token would vanish in one of them. */
-  color: #b3b3b3;
+  color: var(--on-space);
   font-size: var(--step-0);
 }
 
 .placeholder {
   margin: 0;
   overflow-wrap: anywhere;
-  padding: 16px;
+  padding: var(--sp-4);
   font-size: var(--step-0);
   color: var(--ink-soft);
 }
@@ -128,8 +152,8 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
-  padding: 10px 16px;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--brick);
   background: var(--brick-tint);
   color: var(--brick);
@@ -145,18 +169,33 @@
 .bannerActions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-2);
   flex-shrink: 0;
 }
 
 .bannerClose {
-  padding: 0 4px;
+  padding: 0 var(--sp-1);
   border: 0;
   background: none;
   color: inherit;
   font-size: 16px;
   line-height: 1;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+}
+
+.bannerClose:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--brick);
+}
+
+.bannerClose:active:not(:disabled) {
+  background: var(--rule-strong);
+  box-shadow: inset 0 0 0 1px var(--brick);
+}
+
+.bannerClose:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* The inspector becomes a drawer on narrow screens; these controls exist only there. */
@@ -185,7 +224,7 @@
     width: min(340px, 92vw);
     z-index: 10;
     display: none;
-    border-left: 1px solid var(--rule-strong);
+    border-left: 1px solid var(--rule);
   }
 
   .inspector.inspectorOpen {
@@ -195,23 +234,27 @@
   .viewport .inspectorToggle {
     display: inline-flex;
     position: absolute;
-    top: 52px;
+    top: 12px;
     right: 12px;
     z-index: 3;
-    border-color: var(--rule-strong);
+    border-color: var(--field-border);
   }
 
   .inspector .inspectorClose {
     display: inline-flex;
     align-self: flex-end;
-    margin: 10px 12px 0;
+    margin: var(--sp-3) var(--sp-3) 0;
   }
 }
 
 @media (max-width: 720px) {
   .shell {
     grid-template-columns: 1fr;
-    grid-template-rows: 55vh 45vh;
+    grid-template-rows: auto 55fr 45fr;
+  }
+
+  .brand {
+    order: -2;
   }
 
   .viewport {
@@ -220,13 +263,6 @@
 
   .sidebar {
     border-right: 0;
-    border-top: 1px solid var(--rule-strong);
+    border-top: 1px solid var(--rule);
   }
-}
-
-.headerActions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
 }

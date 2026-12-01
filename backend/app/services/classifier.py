@@ -125,7 +125,8 @@ def _format_num(value: float) -> str:
         return "0"
     if abs(rounded - round(rounded)) < 1e-6:
         return str(int(round(rounded)))
-    return f"{rounded:g}"
+    # Not plain ":g": its 6 significant digits turn 1000004.93 into "1e+06".
+    return f"{rounded:.15g}"
 
 
 def _format_single_rescale(stat: BandStats | None) -> str | None:
@@ -174,9 +175,13 @@ def _elevation_reason(
     text: str,
 ) -> str | None:
     """Why the single band looks like heights, or None when nothing points to a DEM."""
-    if dtype not in ("float32", "float64", "int16"):
+    if dtype not in ("float32", "float64", "int16", "uint16"):
         return None
-    if nodata_val is not None and any(abs(nodata_val - s) < 1e-6 for s in _ELEV_NODATA_SENTINELS):
+    if (
+        dtype != "uint16"
+        and nodata_val is not None
+        and any(abs(nodata_val - s) < 1e-6 for s in _ELEV_NODATA_SENTINELS)
+    ):
         return f"{dtype}, nodata = {_format_num(nodata_val)}: так помечают пустоты в DEM"
     if crs_wkt is not None:
         upper_wkt = crs_wkt.upper()
@@ -273,6 +278,7 @@ def _find_band_by_keywords(
 
 _VEGETATION_TOP_SHARE = 5.0
 _MIN_SPECTRAL_PIXELS = 50
+_MIN_SPECTRAL_MARGIN = 0.2
 
 
 def detect_nir_rededge(
@@ -301,9 +307,13 @@ def detect_nir_rededge(
     if int(top.sum()) < 10:
         return None
     first_brighter = float(np.mean(first[top] > second[top]))
-    if first_brighter >= 0.5:
+    second_brighter = float(np.mean(first[top] < second[top]))
+    # Equal or near-equal bands (duplicates, constants, a black margin) carry no evidence.
+    if abs(first_brighter - second_brighter) < _MIN_SPECTRAL_MARGIN:
+        return None
+    if first_brighter > second_brighter:
         return first_pos, second_pos, first_brighter
-    return second_pos, first_pos, 1.0 - first_brighter
+    return second_pos, first_pos, second_brighter
 
 
 _NORMALIZED_DIFF_RE = re.compile(r"^\(b(\d+)-b(\d+)\)/\(b\1\+b\2\)$")
@@ -377,6 +387,9 @@ def _build_multispectral_presets(
             else:
                 nir, re_band = data_bands[3], data_bands[4]
                 evidence = f"данных мало, принят порядок камеры MicaSense: NIR = {nir}"
+        if len({blue, green, red, re_band, nir}) != 5:
+            blue, green, red, re_band, nir = data_bands[:5]
+            evidence = f"каналы совпали, принят порядок по номерам: NIR = {nir}"
         if trace is not None:
             trace.add("nir_rededge", question, True, evidence)
 

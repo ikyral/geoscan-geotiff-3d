@@ -10,36 +10,67 @@
 }
 
 /* Overlays on the globe: panel background with a thin border. */
-.basemap {
+.topBar {
   position: absolute;
   top: 12px;
   left: 12px;
+  right: 12px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px 6px 10px;
-  border-radius: 4px;
-  background: var(--paper);
-  border: 1px solid var(--rule-strong);
+  gap: var(--sp-2);
   z-index: 2;
+  pointer-events: none;
 }
 
-.basemap select {
+.basemap {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-panel);
+  background: var(--sheet);
+  box-shadow: var(--shadow-overlay);
+  border: 1px solid var(--rule-strong);
+  pointer-events: auto;
+}
+
+.basemap select,
+.terrainBar select {
   width: auto;
+  max-width: 200px;
+}
+
+.terrainBar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-panel);
+  background: var(--sheet);
+  box-shadow: var(--shadow-overlay);
+  border: 1px solid var(--rule-strong);
+  pointer-events: auto;
+}
+
+.terrainField {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
 }
 
 /* Under the basemap picker: in the top right corner it covered the picker on narrow globes. */
 .mockBadge {
-  position: absolute;
-  top: 60px;
-  left: 12px;
-  padding: 5px 10px;
-  border-radius: 4px;
-  background: var(--paper);
+  margin-left: auto;
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--radius-panel);
+  background: var(--sheet);
+  box-shadow: var(--shadow-overlay);
   border: 1px solid var(--rule-strong);
   color: var(--ink-soft);
   font-size: var(--step--1);
-  z-index: 2;
+  pointer-events: auto;
 }
 
 /* Bottom-right column above the Cesium credits: tile warnings, then the loading badge. */
@@ -50,7 +81,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 6px;
+  gap: var(--sp-2);
   width: min(320px, calc(100% - 24px));
   z-index: 2;
   pointer-events: none;
@@ -59,10 +90,11 @@
 .tileError {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 8px 8px 8px 10px;
-  border-radius: 4px;
-  background: var(--paper);
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-panel);
+  background: var(--sheet);
+  box-shadow: var(--shadow-overlay);
   border: 1px solid var(--brick);
   color: var(--ink);
   font-size: var(--step--1);
@@ -80,90 +112,26 @@
   z-index: 5;
 }
 
+/* Cesium draws its credits in white: on a light basemap they vanish without a backing. */
+.root :global(.cesium-widget-credits) {
+  display: inline-block;
+  padding: 0 var(--sp-2) 0 var(--sp-1);
+  border-radius: var(--radius-control);
+  background: var(--credit-bg);
+}
+
 .tilesBadge {
-  padding: 5px 10px;
-  border-radius: 4px;
-  background: var(--paper);
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--radius-panel);
+  background: var(--sheet);
+  box-shadow: var(--shadow-overlay);
   border: 1px solid var(--rule-strong);
   color: var(--ink-soft);
   font-size: var(--step--1);
 }
 
-.hud {
-  position: absolute;
-  left: 12px;
-  bottom: 36px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: min(280px, calc(100% - 24px));
-  max-height: 50%;
-  overflow-y: auto;
-  padding: 10px 12px 12px;
-  border-radius: 4px;
-  background: var(--paper);
-  border: 1px solid var(--rule-strong);
-  z-index: 3;
-}
-
-.hudHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.hudTitle {
-  font-size: var(--step-0);
-  font-weight: 600;
-}
-
-.coords {
-  margin: 0;
-  font-size: var(--step--1);
-  color: var(--ink);
-}
-
-.hudLayer {
-  margin: 0;
-  font-size: var(--step--1);
-  color: var(--ink-soft);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.values {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  font-size: var(--step--1);
-  border-top: 1px solid var(--rule);
-}
-
-.valueRow {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 4px 0;
-  border-bottom: 1px solid var(--rule);
-}
-
-.valueRow dt {
-  color: var(--ink-soft);
-}
-
-.valueRow dd {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--ink);
-}
-
-.swatch {
-  width: 12px;
-  height: 12px;
-  border-radius: 2px;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+@media (max-width: 1000px) {
+  .topBar {
+    padding-right: 148px;
+  }
 }

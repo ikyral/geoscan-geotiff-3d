@@ -1,6 +1,6 @@
 """Colormap and spectral expression presets endpoint."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
 from app.schemas import ColormapPreset, ExpressionPreset, PresetsResponse
 
@@ -89,6 +89,7 @@ EXPRESSIONS: list[ExpressionPreset] = [
 
 
 @router.get("/presets", response_model=PresetsResponse, operation_id="getPresets")
-async def get_presets() -> PresetsResponse:
+async def get_presets(response: Response) -> PresetsResponse:
     """Return available colormap palettes and spectral index formulas."""
+    response.headers["Cache-Control"] = "public, max-age=86400"
     return PresetsResponse(colormaps=COLORMAPS, expressions=EXPRESSIONS)

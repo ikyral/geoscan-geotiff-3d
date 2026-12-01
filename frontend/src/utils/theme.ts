@@ -2,14 +2,24 @@ export type Theme = "dark" | "light";
 
 export const THEME_STORAGE_KEY = "geoscan-theme";
 
-/** Dark by default: the globe is dark anyway, and light panels around it look like a hole. */
+/** The system preference; light when it cannot be read (no matchMedia, old browser). */
+function systemTheme(): Theme {
+  try {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  } catch {
+    return "light";
+  }
+}
+
+/** A saved choice wins; otherwise the system preference. Mirrored in the script of index.html. */
 export function initialTheme(): Theme {
   try {
-    return localStorage.getItem(THEME_STORAGE_KEY) === "light" ? "light" : "dark";
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "light" || saved === "dark") return saved;
   } catch {
-    // Storage is blocked (private mode, sandboxed preview): the default still works.
-    return "dark";
+    // Storage is blocked (private mode, sandboxed preview): the system preference still works.
   }
+  return systemTheme();
 }
 
 /** `remember: false` on start: only an explicit choice of the viewer is stored. */

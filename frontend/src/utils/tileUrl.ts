@@ -1,4 +1,11 @@
-import type { LayerDetail, RenderParams } from "../types/api";
+import type { RenderParams, ResamplingMethod } from "../types/api";
+
+export interface TerrainTileOptions {
+  size?: number;
+  resampling?: ResamplingMethod;
+  nodata?: number | null;
+  fill?: number;
+}
 
 /**
  * Build a CesiumJS-compatible XYZ tile URL template without escaping `{z}`, `{x}`, `{y}`.
@@ -47,27 +54,33 @@ export function buildTileUrlTemplate(
 }
 
 /**
- * Manual TOWGS84 changes the pixels behind the same tile URL: tag the URL with the parameters
- * so neither the browser cache nor Cesium serves tiles placed with the old datum.
+ * Build a CesiumJS-compatible Float32 terrain tile URL template without escaping `{z}`, `{x}`, `{y}`.
  */
-export function withDatumVersion(url: string, layer: Pick<LayerDetail, "datum_shift">): string {
-  const shift = layer.datum_shift;
-  if (shift?.source !== "user" || !shift.towgs84) return url;
-  const sep = url.includes("?") ? "&" : "?";
-  return `${url}${sep}datum=${encodeURIComponent(shift.towgs84.join(","))}`;
-}
-
-/** Heightmap tile of a DEM layer, versioned by its manual datum like the imagery. */
-export function terrainTileUrl(
-  layer: Pick<LayerDetail, "id" | "datum_shift">,
-  z: number,
-  x: number,
-  y: number,
+export function buildTerrainTileUrlTemplate(
+  layerId: string,
+  options?: TerrainTileOptions,
   baseUrl = "",
 ): string {
-  const base = baseUrl.replace(/\/+$/, "");
-  return withDatumVersion(
-    `${base}/tiles/${encodeURIComponent(layer.id)}/terrain/${z}/${x}/${y}.f32`,
-    layer,
-  );
+  const cleanBase = baseUrl.replace(/\/+$/, "");
+  const path = `${cleanBase}/tiles/${encodeURIComponent(layerId)}/terrain/{z}/{x}/{y}.f32`;
+  if (!options) {
+    return path;
+  }
+
+  const query = new URLSearchParams();
+  if (options.size !== undefined) {
+    query.set("size", String(options.size));
+  }
+  if (options.resampling !== undefined) {
+    query.set("resampling", options.resampling);
+  }
+  if (options.nodata !== undefined && options.nodata !== null) {
+    query.set("nodata", String(options.nodata));
+  }
+  if (options.fill !== undefined) {
+    query.set("fill", String(options.fill));
+  }
+
+  const qs = query.toString();
+  return qs ? `${path}?${qs}` : path;
 }

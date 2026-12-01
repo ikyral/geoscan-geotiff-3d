@@ -48,7 +48,30 @@ def _validate_wgs84_bounds(west: float, south: float, east: float, north: float)
     clamped_n = max(-90.0, min(90.0, float(north)))
     if clamped_s >= clamped_n:
         raise ValueError("Invalid raster latitude bounds (south >= north).")
+    if clamped_w == clamped_e:
+        raise ValueError("Invalid raster longitude bounds (west == east).")
     return [clamped_w, clamped_s, clamped_e, clamped_n]
+
+
+def _check_not_truncated(src: rasterio.io.DatasetReader, file_size: int) -> None:
+    """Reject a TIFF whose last full-resolution block lies past the end of the file.
+
+    A cut COG keeps its header and overviews (they come first), so it opens and samples
+    fine while every full-resolution tile read fails later. GDAL writes blocks in order,
+    so the bottom-right block of each band is the last one in the file.
+    """
+    if src.driver != "GTiff":
+        return
+    block_h, block_w = src.block_shapes[0]
+    last_x = math.ceil(src.width / block_w) - 1
+    last_y = math.ceil(src.height / block_h) - 1
+    for bidx in range(1, int(src.count) + 1):
+        offset = src.get_tag_item(f"BLOCK_OFFSET_{last_x}_{last_y}", "TIFF", bidx=bidx)
+        size = src.get_tag_item(f"BLOCK_SIZE_{last_x}_{last_y}", "TIFF", bidx=bidx)
+        if not offset or not size:
+            continue  # sparse block or a layout GDAL does not report
+        if int(offset) + int(size) > file_size:
+            raise ValueError("GeoTIFF file is truncated: pixel data ends past the end of the file.")
 
 
 def _compute_zoom_range(
@@ -391,12 +414,8 @@ def inspect_geotiff_header(
     relative_path: str,
     source: LayerSource,
     max_pixels: int,
-    towgs84_override: list[float] | None = None,
 ) -> LayerDetail:
-    """Open a GeoTIFF safely, sample <=512x512 overview, compute stats, and classify.
-
-    ``towgs84_override`` replaces the datum shift of a custom CRS (manual user input).
-    """
+    """Open a GeoTIFF safely, sample <=512x512 overview, compute stats, and classify."""
     started = time.perf_counter()
     file_size = path.stat().st_size
 
@@ -421,6 +440,7 @@ def inspect_geotiff_header(
             raise ValueError(
                 f"Raster dimensions {width}x{height} exceed MAX_RASTER_PIXELS ({max_pixels})."
             )
+        _check_not_truncated(src, file_size)
 
         dtype = str(src.dtypes[0])
         colorinterp = list(src.colorinterp)
@@ -440,7 +460,7 @@ def inspect_geotiff_header(
         dataset_mask: np.ndarray | None = None
         if alpha_band is None:
             mask_flags = src.mask_flag_enums[data_bands[0] - 1]
-            if MaskFlags.per_dataset in mask_flags and MaskFlags.nodata not in mask_flags:
+            if MaskFlags.per_dataset in mask_flags and MaskFlags.alpha not in mask_flags:
                 dataset_mask = src.read_masks(
                     data_bands[0],
                     out_shape=(out_h, out_w),
@@ -553,6 +573,7 @@ def inspect_geotiff_header(
                 )
 
             refined_stats: list[BandStats] = []
+            tight_common_mask: np.ndarray | None = None
             for pos, idx in enumerate(data_bands):
                 raw_band_nodata = (
                     nodatavals[idx - 1]
@@ -564,7 +585,7 @@ def inspect_geotiff_header(
                     if raw_band_nodata is not None
                     else nodata_val
                 )
-                tight_stat, tight_vals, _ = _build_band_stats(
+                tight_stat, tight_vals, tight_valid_mask = _build_band_stats(
                     band_index=idx,
                     raw_band=tight_sample[idx - 1],
                     alpha_arr=tight_alpha,
@@ -576,6 +597,11 @@ def inspect_geotiff_header(
                         transparent_palette_values if idx == data_bands[0] else None
                     ),
                 )
+                tight_common_mask = (
+                    tight_valid_mask
+                    if tight_common_mask is None
+                    else (tight_common_mask & tight_valid_mask)
+                )
                 full_stat = bands_stats[pos]
                 if tight_stat.valid_percent > 0.0:
                     refined_stats.append(
@@ -586,11 +612,16 @@ def inspect_geotiff_header(
                 else:
                     refined_stats.append(full_stat)
             bands_stats = refined_stats
+            # Spectral checks and index ranges must see the same finer sample as the stats:
+            # the whole-canvas sample of a sparse raster comes from a coarse, averaged overview
+            # where an index like NDVI spans a far narrower range than on screen.
+            if tight_common_mask is not None and bool(tight_common_mask.any()):
+                sample_all = tight_sample
+                common_valid_mask = tight_common_mask
 
         datum = resolve_datum(
             crs_wkt or crs.to_wkt(),
             is_custom_crs=is_custom_crs,
-            towgs84_override=towgs84_override,
             center=(0.5 * (eff_bounds[0] + eff_bounds[2]), 0.5 * (eff_bounds[1] + eff_bounds[3])),
         )
         georef_crs = RasterioCRS.from_wkt(datum.crs_wkt)

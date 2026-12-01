@@ -1,28 +1,66 @@
+/*
+ * The only place with UI colors. Names are kept from the first design (paper = page background,
+ * sheet = panel, ink = text, brick = error); docs/design-tokens.md lists every pair with its
+ * contrast ratio. :root holds the light values, so a missing data-theme still renders correctly.
+ */
 :root {
   color-scheme: light;
 
-  /* Geoscan colors: white and orange. Grays are neutral, without a tint. */
+  /* Surfaces */
   --paper: #ffffff;
-  --sheet: #f4f4f4;
-  --ink: #141414;
-  --ink-soft: #4d4d4d;
-  /* 5.2:1 on the sheet: hints are small, they need AA contrast more than anything else. */
-  --ink-faint: #666666;
-  --rule: #e3e3e3;
-  --rule-strong: #bdbdbd;
-  /* Borders of inputs and buttons must reach 3:1 against the sheet (WCAG 1.4.11). */
-  --field-border: #8c8c8c;
+  --sheet: #faf7f4;
+  /* Dividers between panel sections: decorative, not a UI boundary. */
+  --rule: #ede5de;
+  --rule-strong: #ddd2c8;
+  /* Borders of inputs, buttons and switches: 3:1 on both the page and the panel (WCAG 1.4.11). */
+  --field-border: #8c8178;
 
-  /* Orange fill with black text: 6.9:1. White text on it would be 3:1, below AA. */
-  --accent: #f26b1d;
-  --accent-hover: #e35a0b;
-  --on-accent: #000000;
-  /* Orange for text and focus rings on white: the fill orange is only 3:1 there. */
-  --accent-ink: #b84300;
-  --brick: #a8321f;
-  --brick-tint: #fbe9e5;
+  /* Text */
+  --ink: #1f1b18;
+  --ink-soft: #6b625b;
+  /* Same value as --ink-soft: one secondary text level, kept as a name for existing rules. */
+  --ink-faint: #6b625b;
 
+  /* Soft orange. The fill carries dark text; white on it would be 2.6:1. */
+  --accent: #e8875c;
+  --accent-hover: #d9744a;
+  --accent-soft: #fcebe2;
+  --on-accent: #1f1b18;
+  /* Orange for text, icons, indicators and focus rings: the fill itself is only 2.6:1 on white. */
+  --accent-ink: #ad4c26;
+  --focus-ring: var(--accent-ink);
+
+  /* Muted states: foreground and soft background. */
+  --brick: #a33a2b;
+  --brick-tint: #f9e6e1;
+  --warn: #80520f;
+  --warn-soft: #fbf0da;
+  --ok: #3a6643;
+  --ok-soft: #e6f0e4;
+
+  /* The globe area is black in both themes. */
   --space: #000000;
+  --on-space: #b3b3b3;
+  /* Cesium credits are white text: this keeps them readable over a light basemap. */
+  --credit-bg: rgba(0, 0, 0, 0.65);
+
+  /* Chart and legend marks. */
+  --swatch-ring: rgba(0, 0, 0, 0.18);
+  --channel-r: #c8352b;
+  --channel-g: #2f8a3b;
+  --channel-b: #2c5fb8;
+
+  --shadow-overlay: 0 1px 2px rgba(31, 27, 24, 0.08);
+
+  /* 4 px grid. */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --radius-panel: 8px;
+  --radius-control: 6px;
+  --radius-sm: 3px;
 
   --font-sans: "Golos Text Variable", "Golos Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -33,29 +71,46 @@
   --step-1: 16px;
   --step-2: 19px;
 
-  accent-color: var(--accent);
+  accent-color: var(--accent-ink);
   scrollbar-color: var(--rule-strong) transparent;
 }
 
-/* Black and orange. The orange is bright enough here to serve as text too (7.3:1 on black). */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --paper: #000000;
-  --sheet: #161616;
-  --ink: #ededed;
-  --ink-soft: #b3b3b3;
-  --ink-faint: #949494;
-  --rule: #262626;
-  --rule-strong: #3d3d3d;
-  --field-border: #808080;
+  --paper: #121110;
+  --sheet: #1b1917;
+  --rule: #2c2824;
+  --rule-strong: #3a352f;
+  --field-border: #7d746c;
 
-  --accent: #ff6a13;
-  --accent-hover: #ff8a3d;
-  --on-accent: #000000;
-  --accent-ink: #ff6a13;
-  --brick: #f2927d;
-  --brick-tint: #2a1512;
+  --ink: #ede8e3;
+  --ink-soft: #a39a92;
+  --ink-faint: #a39a92;
+
+  --accent: #f0996f;
+  --accent-hover: #f5ad88;
+  --accent-soft: #3a271d;
+  --on-accent: #1f1b18;
+  --accent-ink: #f0996f;
+
+  --brick: #ec9f90;
+  --brick-tint: #3a201c;
+  --warn: #e0b66e;
+  --warn-soft: #35291a;
+  --ok: #a3c9a6;
+  --ok-soft: #1f2c21;
+
+  --swatch-ring: rgba(255, 255, 255, 0.3);
+  --channel-r: #e0766d;
+  --channel-g: #6cbf78;
+  --channel-b: #7aa2e8;
+
+  --shadow-overlay: none;
 }
 
 @supports not (scrollbar-color: auto) {
@@ -102,7 +157,7 @@ select {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible {
-  outline: 2px solid var(--accent-ink);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 

@@ -8,7 +8,7 @@
 
 .kv dt,
 .kv dd {
-  padding: 5px 0;
+  padding: var(--sp-1) 0;
   border-bottom: 1px solid var(--rule);
 }
 
@@ -18,7 +18,7 @@
 
 .kv dd {
   margin: 0;
-  padding-left: 8px;
+  padding-left: var(--sp-2);
   color: var(--ink);
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -28,65 +28,9 @@
 .features {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--sp-1);
   margin: 0;
-  padding: 0 0 0 16px;
+  padding: 0 0 0 var(--sp-4);
   font-size: var(--step--1);
   color: var(--ink-soft);
-}
-
-.statGrid {
-  display: grid;
-  grid-template-columns: auto 1fr auto 1fr;
-  gap: 4px 10px;
-  margin: 0;
-  font-size: var(--step--1);
-}
-
-.statGrid dt {
-  color: var(--ink-soft);
-}
-
-.statGrid dd {
-  margin: 0;
-  color: var(--ink);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.histogram {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-
-/* The stretched range is information, so it stays: a plain gray band behind the bars. */
-.stretch {
-  fill: var(--rule);
-}
-
-.bar {
-  fill: var(--ink-soft);
-}
-
-.baseline {
-  stroke: var(--rule-strong);
-  stroke-width: 1;
-}
-
-.marker line {
-  stroke: var(--ink);
-  stroke-width: 1.25;
-  stroke-dasharray: 3 2;
-}
-
-.marker text {
-  fill: var(--ink);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.axis {
-  fill: var(--ink-faint);
-  font-size: 11px;
 }

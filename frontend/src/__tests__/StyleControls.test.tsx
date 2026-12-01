@@ -36,7 +36,7 @@ describe("StyleControls", () => {
     expect(params.expression).toBe("(b5-b3)/(b5+b3)");
     expect(params.bidx).toBeNull();
     expect(params.colormap).toBe("rdylgn");
-    expect(params.rescale).toBe("-0.2,0.9");
+    expect(params.rescale).toBe("-0.03,0.36");
     expect(screen.getByRole("button", { name: "Спектральный индекс" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -74,7 +74,7 @@ describe("StyleControls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Авто" }));
 
     await waitFor(() => expect(onChange).toHaveBeenCalled());
-    expect(onChange.mock.lastCall?.[0].rescale).toBe("124,235.5");
+    expect(onChange.mock.lastCall?.[0].rescale).toBe("87.809742,125.090776");
   });
 
   it("rejects expressions outside the whitelist without emitting them", async () => {
@@ -113,7 +113,7 @@ describe("StyleControls", () => {
       "true",
     );
     expect(screen.getByLabelText(/Диапазон растяжения/)).toHaveValue(
-      "1900,17500;2400,16800;1800,14200",
+      "7530.62,31817;8411,32103.7;8416.66,29720",
     );
     await new Promise((r) => setTimeout(r, 30));
     expect(onChange).not.toHaveBeenCalled();
@@ -198,6 +198,71 @@ describe("StyleControls", () => {
       "aria-valuetext",
       "315°",
     );
+  });
+
+  it("shows 3D terrain toggle for sub_kind elevation and disables it without bounds_wgs84", () => {
+    const base = layerOf("single_band_continuous");
+    const elevReady: LayerDetail = { ...base, sub_kind: "elevation" };
+    const { rerender } = render(
+      <StyleControls
+        detail={elevReady}
+        params={elevReady.default_render_params}
+        colormaps={MOCK_PRESETS.colormaps}
+        expressionPresets={MOCK_PRESETS.expressions}
+        onChange={vi.fn()}
+        onToggleTerrain={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("switch", { name: "Поднять как 3D-рельеф" })).toBeEnabled();
+
+    const noBounds: LayerDetail = { ...elevReady, bounds_wgs84: null };
+    rerender(
+      <StyleControls
+        detail={noBounds}
+        params={noBounds.default_render_params}
+        colormaps={MOCK_PRESETS.colormaps}
+        expressionPresets={MOCK_PRESETS.expressions}
+        onChange={vi.fn()}
+        onToggleTerrain={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("switch", { name: "Поднять как 3D-рельеф" })).toBeDisabled();
+    expect(screen.getByText("Нет геопривязки WGS84 для 3D-рельефа")).toBeInTheDocument();
+  });
+
+  it("clears invalid range text on Сбросить and restores lo === 0 from blank on Авто", () => {
+    const detail = layerOf("dem_elevation");
+    detail.bands_stats[0] = { ...detail.bands_stats[0], p2: 0, p98: 100 };
+    detail.default_render_params = { ...detail.default_render_params, rescale: "0,100" };
+    const onChange = vi.fn();
+    render(
+      <StyleControls
+        detail={detail}
+        params={detail.default_render_params}
+        colormaps={MOCK_PRESETS.colormaps}
+        expressionPresets={MOCK_PRESETS.expressions}
+        onChange={onChange}
+        debounceMs={10}
+      />,
+    );
+
+    const loInput = screen.getByLabelText(/^От/);
+    fireEvent.change(loInput, { target: { value: "500" } });
+    expect(screen.getByText("Значение «от» должно быть меньше «до»")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
+    expect(loInput).toHaveValue(0);
+    expect(screen.queryByText("Значение «от» должно быть меньше «до»")).not.toBeInTheDocument();
+
+    fireEvent.change(loInput, { target: { value: "" } });
+    expect(loInput).toHaveValue(null);
+    expect(screen.getByText("Заполните оба поля")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Авто" }));
+    expect(loInput).toHaveValue(0);
+    expect(screen.queryByText("Заполните оба поля")).not.toBeInTheDocument();
   });
 
   it("explains a layer without any valid pixels instead of flagging the range as invalid", () => {

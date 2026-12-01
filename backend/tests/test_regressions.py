@@ -311,7 +311,10 @@ async def test_rescan_removes_vanished_preloaded_file_and_cog_and_cache(
                 z, x, y = _inbounds_tile_xyz(layers[0]["bounds_wgs84"], 14)
                 tile_resp = await client.get(f"/tiles/{lid}/{z}/{x}/{y}.png")
                 assert tile_resp.status_code == 200
-                assert tile_resp.headers["cache-control"] == "public, max-age=300"
+                assert (
+                    tile_resp.headers["cache-control"]
+                    == "public, max-age=3600, stale-while-revalidate=86400"
+                )
 
                 # Delete source file and rescan
                 stripped.unlink()
@@ -765,6 +768,9 @@ async def test_batch_upload_rollback_cache_control_and_startup_recovery(
                 ready = await _wait_for_status(client2, "recoverok123", "ready")
                 assert ready["cog_size_bytes"] is not None
                 tile_r2 = await client2.get(f"/tiles/recoverok123/{z}/{x}/{y}.png")
-                assert tile_r2.headers["cache-control"] == "public, max-age=300"
+                assert (
+                    tile_r2.headers["cache-control"]
+                    == "public, max-age=3600, stale-while-revalidate=86400"
+                )
     finally:
         get_settings.cache_clear()
