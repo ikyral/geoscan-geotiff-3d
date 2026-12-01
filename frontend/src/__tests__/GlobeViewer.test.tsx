@@ -97,6 +97,8 @@ const cesium = vi.hoisted(() => {
       },
       postRender: new FakeEvent(),
       requestRender: () => undefined,
+      // Cesium defaults: 1 m minimum zoom distance, collision detection on.
+      screenSpaceCameraController: { minimumZoomDistance: 1, enableCollisionDetection: true },
     };
     camera = {
       flyTo: vi.fn(),
@@ -311,6 +313,15 @@ describe("GlobeViewer layer stack", () => {
       layerState({ ...rgb, id: "nowhere", bounds_wgs84: null }),
     ]);
     expect(stackIds()).toEqual([]);
+  });
+});
+
+describe("GlobeViewer camera limits", () => {
+  it("keeps the camera at least 5 m above the surface with collision detection on", () => {
+    renderGlobe([layerState(rgb)]);
+    const controller = viewer().scene.screenSpaceCameraController;
+    expect(controller.minimumZoomDistance).toBe(5);
+    expect(controller.enableCollisionDetection).toBe(true);
   });
 });
 

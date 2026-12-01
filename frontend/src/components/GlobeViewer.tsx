@@ -118,6 +118,9 @@ const RETIRE_FALLBACK_MS = 4000;
 /** Debounce before background 3D terrain preloading starts when flat globe is active. */
 const PRELOAD_DEBOUNCE_MS = 400;
 
+/** The camera stops this far above the surface: closer, the wheel zoom ended under the ground. */
+const MIN_ZOOM_DISTANCE_M = 5;
+
 const OSM_CREDIT = "© участники OpenStreetMap";
 const ESRI_CREDIT = "Esri, Maxar, Earthstar Geographics";
 
@@ -446,6 +449,7 @@ export const GlobeViewer = memo(function GlobeViewer({
     viewer.scene.globe.tileCacheSize = 256;
     viewer.scene.globe.preloadAncestors = true;
     viewer.scene.globe.loadingDescendantLimit = 20;
+    viewer.scene.screenSpaceCameraController.minimumZoomDistance = MIN_ZOOM_DISTANCE_M;
     const removeProgressListener = viewer.scene.globe.tileLoadProgressEvent.addEventListener(
       (queued: number) => {
         tilesLoadingRef.current = queued > 0;
