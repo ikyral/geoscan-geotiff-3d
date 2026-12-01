@@ -65,6 +65,20 @@
   cursor: pointer;
 }
 
+.colormapOption:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.colormapOption:active:not(:disabled) {
+  border-color: var(--accent-ink);
+}
+
+.colormapOption:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .colormapActive {
   border-color: var(--accent-ink);
   color: var(--ink);

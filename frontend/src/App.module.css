@@ -186,7 +186,21 @@
   color: inherit;
   font-size: 16px;
   line-height: 1;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+}
+
+.bannerClose:hover:not(:disabled) {
+  background: var(--rule);
+}
+
+.bannerClose:active:not(:disabled) {
+  background: var(--rule-strong);
+}
+
+.bannerClose:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* The inspector becomes a drawer on narrow screens; these controls exist only there. */

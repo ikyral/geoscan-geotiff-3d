@@ -73,6 +73,20 @@
   cursor: pointer;
 }
 
+.nameButton:hover:not(:disabled) {
+  color: var(--accent-ink);
+  text-decoration: underline;
+}
+
+.nameButton:active:not(:disabled) {
+  color: var(--ink);
+}
+
+.nameButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* The only mark of the selected layer: no row fill, no side bar. */
 .itemSelected .nameButton {
   color: var(--accent-ink);
