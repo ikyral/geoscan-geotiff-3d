@@ -24,32 +24,25 @@
   border-bottom: 1px solid var(--rule);
 }
 
-.logo {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-
-/* The PNG has its own white background: on a plate it reads as a tile in both themes. */
-.logoPlate {
-  display: inline-flex;
+/* The PNG has wide transparent margins: show only the frame around the lettering (x 99..447, y 177..229 of 550x412), scaled to 30 px tall. */
+/* geoscan.png is 550x412 with transparent margins; the wordmark, anti-aliased edges included,
+   is the box x 98..448, y 176..230. Only that box is shown, 30 px tall, the file is untouched. */
+.logoCrop {
+  --logo-scale: calc(30 / 54);
+  position: relative;
   flex-shrink: 0;
-  padding: 2px;
-  border: 1px solid var(--logo-plate-border);
-  border-radius: var(--radius-control);
-  background: var(--logo-plate);
+  overflow: hidden;
+  width: calc(350px * var(--logo-scale));
+  height: 30px;
 }
 
-.logoPlate img {
-  display: block;
-  width: 28px;
-  height: 28px;
-}
-
-.wordmark {
-  font-size: var(--step-1);
-  font-weight: 650;
+.logoCrop img {
+  position: absolute;
+  left: calc(-98px * var(--logo-scale));
+  top: calc(-176px * var(--logo-scale));
+  width: calc(550px * var(--logo-scale));
+  height: calc(412px * var(--logo-scale));
+  max-width: none;
 }
 
 /* The label names the theme this switch turns on: the pressed state has to be visible, too. */

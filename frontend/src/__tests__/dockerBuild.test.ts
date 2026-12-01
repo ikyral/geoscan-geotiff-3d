@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 const root = resolve(__dirname, "../..");
 
 describe("frontend Docker image", () => {
-  it("copies public/ into the build, so the logo and favicons are served", () => {
+  it("copies public/ into the build, so the logo and the favicon are served", () => {
     const html = readFileSync(resolve(root, "index.html"), "utf8");
     const assets = [...html.matchAll(/(?:src|href)="\/(brand\/[^"]+)"/g)].map((m) => m[1]);
     expect(assets.length).toBeGreaterThan(0);

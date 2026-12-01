@@ -38,10 +38,6 @@
   --ok: #3a6643;
   --ok-soft: #e6f0e4;
 
-  /* The logo PNG has its own white background: it sits on a plate in both themes. */
-  --logo-plate: #ffffff;
-  --logo-plate-border: #ede5de;
-
   /* The globe area is black in both themes. */
   --space: #000000;
   --on-space: #b3b3b3;
@@ -108,8 +104,6 @@
   --warn-soft: #35291a;
   --ok: #a3c9a6;
   --ok-soft: #1f2c21;
-
-  --logo-plate-border: #3a352f;
 
   --swatch-ring: rgba(255, 255, 255, 0.3);
   --channel-r: #e0766d;

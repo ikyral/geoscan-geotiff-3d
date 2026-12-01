@@ -13,7 +13,6 @@ import {
 import { apiClient } from "./api/client";
 import styles from "./App.module.css";
 import ui from "./components/ui.module.css";
-import { ClassificationTree } from "./components/ClassificationTree";
 import { CrsPanel } from "./components/CrsPanel";
 import type { GlobeLayerState, GlobeOutline } from "./components/GlobeViewer";
 import { LayerCatalog } from "./components/LayerCatalog";
@@ -194,11 +193,8 @@ export function App() {
     <div className={styles.shell}>
       <aside className={styles.sidebar} aria-label="Каталог слоёв">
         <header className={styles.brand}>
-          <span className={styles.logo}>
-            <span className={styles.logoPlate}>
-              <img src="/brand/geoscan-logo-light.png" alt="Geoscan" width={28} height={28} />
-            </span>
-            <span className={styles.wordmark}>GeoScan 3D</span>
+          <span className={styles.logoCrop}>
+            <img src="/brand/geoscan.png" alt="Geoscan" width={306} height={229} />
           </span>
           <button
             type="button"
@@ -328,7 +324,6 @@ export function App() {
               </h2>
               <p className={styles.inspectorPath}>{selected.relative_path}</p>
             </header>
-            {selected.status === "ready" && <ClassificationTree detail={selected} />}
             {selected.status === "ready" ? (
               <StyleControls
                 key={selected.id}
@@ -350,7 +345,7 @@ export function App() {
               </p>
             )}
             <CrsPanel detail={selected} />
-            <MetadataPanel key={`meta-${selected.id}`} detail={selected} params={selectedParams} />
+            <MetadataPanel key={`meta-${selected.id}`} detail={selected} />
           </>
         ) : ws.selectedId ? (
           <p className={styles.placeholder} aria-busy="true">

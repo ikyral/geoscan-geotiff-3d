@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MOCK_LAYERS } from "../api/mockData";
 import { LayerCatalog } from "../components/LayerCatalog";
 import type { LayerSummary } from "../types/api";
+import { KIND_LABEL, TIER_LABEL } from "../utils/format";
 
 const layers: LayerSummary[] = MOCK_LAYERS.map((layer) => ({ ...layer }));
 
@@ -47,6 +48,15 @@ describe("LayerCatalog", () => {
     const items = screen.getAllByRole("listitem");
     expect(items).toHaveLength(1);
     expect(items[0]).toHaveTextContent("Thermal_Gray.tif");
+  });
+
+  it("shows the kind and the complexity of every layer", () => {
+    renderCatalog();
+    for (const layer of layers) {
+      const card = screen.getByTestId(`layer-card-${layer.id}`);
+      expect(card).toHaveTextContent(KIND_LABEL[layer.raster_kind]);
+      expect(card).toHaveTextContent(TIER_LABEL[layer.complexity_tier]);
+    }
   });
 
   it("wires visibility, opacity, ordering and fly-to controls", () => {

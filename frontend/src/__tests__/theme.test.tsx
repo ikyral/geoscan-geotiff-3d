@@ -66,4 +66,15 @@ describe("theme", () => {
     expect(document.documentElement.dataset.theme).toBe("light");
     expect(toggle).toHaveAttribute("aria-pressed", "false");
   });
+
+  it("shows only the Geoscan logo image in the header, next to the theme button", async () => {
+    apiClient.setMockMode(true);
+    render(<App />);
+    await screen.findByText("Демо-данные, готово слоёв: 11");
+
+    const logo = screen.getByRole("img", { name: "Geoscan" });
+    expect(logo).toHaveAttribute("src", "/brand/geoscan.png");
+    expect(screen.queryByText("GeoScan 3D")).toBeNull();
+    expect(screen.getByRole("button", { name: "Тёмная тема" })).toBeInTheDocument();
+  });
 });
