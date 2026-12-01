@@ -63,7 +63,7 @@ export function StyleControls({
   debounceMs = STYLE_DEBOUNCE_MS,
 }: StyleControlsProps) {
   const [draft, setDraft] = useState<RenderParams>(params);
-  // Parameters changed from outside (demo tour, reset by the workspace) replace the draft;
+  // Parameters changed from outside (reset by the workspace) replace the draft;
   // otherwise the debounce below would write the stale draft back over them.
   const [seenParams, setSeenParams] = useState<RenderParams>(params);
   if (params !== seenParams) {

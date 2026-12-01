@@ -5,7 +5,6 @@ import styles from "./App.module.css";
 import ui from "./components/ui.module.css";
 import { ClassificationTree } from "./components/ClassificationTree";
 import { CrsPanel } from "./components/CrsPanel";
-import { DemoTour } from "./components/DemoTour";
 import type { GlobeLayerState, GlobeOutline, GlobeTerrain } from "./components/GlobeViewer";
 import { LayerCatalog } from "./components/LayerCatalog";
 import { DEFAULT_VIEW_STATE } from "./components/layerView";
@@ -18,8 +17,6 @@ import { useLayerWorkspace } from "./hooks/useLayerWorkspace";
 import type { HealthResponse } from "./types/api";
 import { colormapLookup } from "./utils/colormap";
 import { hasNoValidPixels } from "./utils/datum";
-import { buildQuickPresets } from "./utils/spectral";
-import type { ResolvedStep } from "./utils/tour";
 import { PENDING_STATUSES, formatPercent } from "./utils/format";
 import { applyTheme, initialTheme, type Theme } from "./utils/theme";
 
@@ -132,40 +129,6 @@ export function App() {
     };
   }, [terrain, ws.details, ws.viewState, ws.detailMock]);
 
-  /** A tour step asked for a preset: applied once the layer's details have arrived. */
-  const [pendingPreset, setPendingPreset] = useState<{ layerId: string; preset: string } | null>(
-    null,
-  );
-  const { details, renderParams, presets, updateRenderParams } = ws;
-  useEffect(() => {
-    if (!pendingPreset) return;
-    const detail = details[pendingPreset.layerId];
-    const current = renderParams[pendingPreset.layerId];
-    if (!detail || !current) return;
-    const quick = buildQuickPresets(detail, presets?.expressions ?? []).find(
-      (item) => item.id === pendingPreset.preset,
-    );
-    if (quick?.params) updateRenderParams(detail.id, { ...current, ...quick.params });
-    setPendingPreset(null);
-  }, [pendingPreset, details, renderParams, presets, updateRenderParams]);
-
-  const showTourStep = ({ step, layerId }: ResolvedStep) => {
-    // One layer at a time: the jury looks at exactly what the caption talks about.
-    for (const layer of ws.layers) {
-      if (layer.id !== layerId && ws.viewState[layer.id]?.visible)
-        ws.toggleVisible(layer.id, false);
-    }
-    setPendingPreset(step.preset ? { layerId, preset: step.preset } : null);
-    if (step.terrain) {
-      ws.toggleVisible(layerId, true);
-      ws.selectLayer(layerId);
-      setTerrain({ layerId, exaggeration: step.terrain });
-    } else {
-      setTerrain(null);
-      void ws.flyTo(layerId);
-    }
-  };
-
   const changeTerrain = (layerId: string, next: TerrainState) => {
     if (!next.active) {
       setTerrain(null);
@@ -189,17 +152,14 @@ export function App() {
       <aside className={styles.sidebar} aria-label="Каталог слоёв">
         <header className={styles.brand}>
           <span className={styles.wordmark}>GeoScan 3D</span>
-          <span className={styles.headerActions}>
-            <DemoTour layers={ws.layers} onStep={showTourStep} onStop={() => setTerrain(null)} />
-            <button
-              type="button"
-              className={`${ui.btn} ${styles.themeToggle}`}
-              aria-pressed={theme === "dark"}
-              onClick={toggleTheme}
-            >
-              Тёмная тема
-            </button>
-          </span>
+          <button
+            type="button"
+            className={`${ui.btn} ${styles.themeToggle}`}
+            aria-pressed={theme === "dark"}
+            onClick={toggleTheme}
+          >
+            Тёмная тема
+          </button>
         </header>
         {/* Above the scroll area, so the error stays in sight when the list is scrolled. */}
         {ws.error && (
