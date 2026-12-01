@@ -210,6 +210,14 @@ export class DemTerrainProvider implements TerrainProvider {
   readonly size: number;
   readonly maxLevel: number;
   readonly minFetchLevel: number;
+  private readonly flatTileBuffer: Float32Array;
+  /**
+   * The DEM may use another vertical datum than the world relief (tens of metres apart): pasted
+   * as is it sits in a pit or on a plateau with walls around it. One offset per layer, from the
+   * world relief inside the DEM bounds minus the DEM mean, puts it on the surrounding ground.
+   */
+  private verticalOffsetPromise: Promise<number> | null = null;
+  private verticalOffset = 0;
 
   private readonly layer: LayerDetail | null;
   private readonly urlTemplate: string;
@@ -226,6 +234,16 @@ export class DemTerrainProvider implements TerrainProvider {
     this.tilingScheme = new GeographicTilingScheme();
     this.size = options.size ?? DEFAULT_TERRAIN_TILE_SIZE;
     this.layer = options.layer ?? null;
+    // Without a global base the server puts everything around the DEM at its floor; flat tiles
+    // away from it must match, or the edge of the DEM tiles is a wall down to sea level.
+    const floor =
+      !options.globalSource && this.layer && hasValidElevationData(this.layer)
+        ? computeDemElevationStats(this.layer).min
+        : 0;
+    this.flatTileBuffer =
+      floor === 0
+        ? FLAT_TILE_BUFFER
+        : new Float32Array(FLAT_TILE_SIZE * FLAT_TILE_SIZE).fill(floor);
     this.urlTemplate = options.urlTemplate ?? "";
     this.bounds = this.layer?.bounds_wgs84 ?? null;
     this.globalSource = options.globalSource ?? null;
@@ -396,7 +414,7 @@ export class DemTerrainProvider implements TerrainProvider {
       queueMicrotask(() => this.onTileReady?.());
       return Promise.resolve(
         new HeightmapTerrainData({
-          buffer: FLAT_TILE_BUFFER,
+          buffer: this.flatTileBuffer,
           width: FLAT_TILE_SIZE,
           height: FLAT_TILE_SIZE,
           childTileMask,
@@ -466,7 +484,15 @@ export class DemTerrainProvider implements TerrainProvider {
       : null;
 
     const activeLayer = this.layer;
+    const offsetPromise =
+      this.globalReachable === "offline" ? Promise.resolve(0) : this.alignToWorld(globalSource);
     return localHeightsPromise.then(async (localHeights) => {
+      const offset = await offsetPromise;
+      if (offset !== 0 && this.globalReachable !== "offline") {
+        for (let i = 0; i < localHeights.length; i += 1) {
+          if (isValidLocalHeight(localHeights[i])) localHeights[i] += offset;
+        }
+      }
       const allValid = isAllValidLocal(localHeights);
       let buffer: Float32Array;
 
@@ -489,7 +515,7 @@ export class DemTerrainProvider implements TerrainProvider {
             : blendLocalDemOntoBase(globalRes.heights, localHeights, this.size);
         } else if (this.globalReachable === "online") {
           // Absolute heights; holes settle to the DEM minimum instead of the missing base.
-          const minBase = activeLayer ? computeDemElevationStats(activeLayer).min : 0;
+          const minBase = (activeLayer ? computeDemElevationStats(activeLayer).min : 0) + offset;
           buffer = allValid
             ? localHeights
             : blendLocalDemOntoBase(
@@ -512,6 +538,36 @@ export class DemTerrainProvider implements TerrainProvider {
     });
   }
 
+  private alignToWorld(globalSource: GlobalTerrainSource): Promise<number> {
+    if (!this.verticalOffsetPromise) {
+      const layer = this.layer;
+      const bounds = this.bounds;
+      this.verticalOffsetPromise = (async () => {
+        if (!layer || !bounds || !hasValidElevationData(layer)) return 0;
+        const [west, south, east, north] = bounds;
+        const span = east >= west ? east - west : east + 360 - west;
+        const points: Array<[number, number]> = [];
+        for (const fx of [0.25, 0.5, 0.75]) {
+          for (const fy of [0.25, 0.5, 0.75]) {
+            let lon = west + span * fx;
+            if (lon > 180) lon -= 360;
+            points.push([lon, south + (north - south) * fy]);
+          }
+        }
+        const samples = await Promise.all(
+          points.map(([lon, lat]) => globalSource.samplePoint(lon, lat, 13).catch(() => null)),
+        );
+        const world = samples.filter((v): v is number => v !== null && Number.isFinite(v));
+        if (world.length < 3) return 0;
+        world.sort((a, b) => a - b);
+        const median = world[Math.floor(world.length / 2)];
+        this.verticalOffset = median - computeDemElevationStats(layer).mean;
+        return this.verticalOffset;
+      })();
+    }
+    return this.verticalOffsetPromise;
+  }
+
   async sampleElevation(lonDeg: number, latDeg: number): Promise<number | null> {
     if (this.layer && this.bounds && hasValidElevationData(this.layer)) {
       const [west, south, east, north] = this.bounds;
@@ -520,7 +576,7 @@ export class DemTerrainProvider implements TerrainProvider {
         latDeg <= north &&
         splitLonIntervals(west, east).some(([w, e]) => lonDeg >= w && lonDeg <= e)
       ) {
-        return computeDemElevationStats(this.layer).mean;
+        return computeDemElevationStats(this.layer).mean + this.verticalOffset;
       }
     }
     if (this.globalSource) {

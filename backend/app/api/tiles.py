@@ -214,7 +214,7 @@ async def get_layer_terrain_tile(
     size: Annotated[int, Query(ge=MIN_TERRAIN_SIZE, le=MAX_TERRAIN_SIZE)] = DEFAULT_TERRAIN_SIZE,
     resampling: Annotated[ResamplingMethod, Query()] = "bilinear",
     nodata: Annotated[float | None, Query(allow_inf_nan=False)] = None,
-    fill: Annotated[float, Query(allow_inf_nan=False)] = 0.0,
+    fill: Annotated[float | None, Query(allow_inf_nan=False)] = None,
 ) -> Response:
     """Serve dynamic float32 heightmap grids in GeographicTilingScheme (WorldCRS84Quad)."""
     repo: LayerRepository = request.app.state.repo
