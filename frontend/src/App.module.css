@@ -99,6 +99,10 @@
   cursor: pointer;
 }
 
+.mockToggle:hover {
+  color: var(--accent-ink);
+}
+
 .inspector {
   display: flex;
   flex-direction: column;
@@ -191,11 +195,12 @@
 }
 
 .bannerClose:hover:not(:disabled) {
-  background: var(--rule);
+  box-shadow: inset 0 0 0 1px var(--brick);
 }
 
 .bannerClose:active:not(:disabled) {
   background: var(--rule-strong);
+  box-shadow: inset 0 0 0 1px var(--brick);
 }
 
 .bannerClose:disabled {
