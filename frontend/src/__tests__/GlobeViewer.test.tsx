@@ -92,7 +92,12 @@ const cesium = vi.hoisted(() => {
     scene = {
       backgroundColor: null as unknown,
       canvas: Object.assign(document.createElement("canvas"), {}),
-      globe: { ellipsoid: {} as unknown, tileLoadProgressEvent: new FakeEvent() },
+      globe: {
+        ellipsoid: {} as unknown,
+        tileLoadProgressEvent: new FakeEvent(),
+        // No terrain surface is ever loaded in the fake.
+        getHeight: () => undefined,
+      },
       postRender: new FakeEvent(),
       requestRender: () => undefined,
     };
@@ -464,6 +469,26 @@ describe("GlobeViewer tile warnings", () => {
     update([layerState(dem, { params: { ...dem.default_render_params, colormap: "inferno" } })]);
     fail();
     expect(await screen.findByText(/сервер не отдал 1 тайл/)).toBeInTheDocument();
+  });
+});
+
+describe("GlobeViewer 3D terrain warning", () => {
+  it("keeps a dismissed terrain warning closed while terrain tiles keep failing", async () => {
+    const props = { flyTarget: null, mockMode: false, colormaps: {} };
+    render(<GlobeViewer layers={[]} {...props} terrainLayerId={dem.id} terrainLayer={dem} />);
+    const provider = viewer() as unknown as {
+      terrainProvider: { errorEvent: { raiseEvent: (...args: unknown[]) => void } };
+    };
+    const fail = () => act(() => provider.terrainProvider.errorEvent.raiseEvent({}));
+
+    fail();
+    expect(await screen.findByText(/сервер не отдал 1 тайл/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Скрыть предупреждение" }));
+    await waitFor(() => expect(screen.queryByText(/сервер не отдал/)).not.toBeInTheDocument());
+
+    fail();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(screen.queryByText(/сервер не отдал/)).not.toBeInTheDocument();
   });
 });
 

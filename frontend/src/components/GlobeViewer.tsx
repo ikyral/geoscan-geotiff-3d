@@ -1040,9 +1040,12 @@ export const GlobeViewer = memo(function GlobeViewer({
       let removeListener: (() => void) | undefined;
       const errorKey = hasLocalTerrain && activeTerrain ? `terrain:${activeTerrain.id}` : null;
       if (errorKey) {
+        // A new provider (another DEM, new nodata) counts its failures afresh.
         setTileErrorCountRef.current(errorKey, null);
+        dismissedTileErrorsRef.current.delete(errorKey);
         let failed = 0;
         removeListener = provider.errorEvent.addEventListener(() => {
+          if (dismissedTileErrorsRef.current.has(errorKey)) return;
           failed += 1;
           setTileErrorCountRef.current(errorKey, failed);
         });
