@@ -33,6 +33,8 @@
 
 Решение построено на гибридной архитектуре **Zero-Copy / Cloud Optimized GeoTIFF (COG) + динамический XYZ/Terrain-тайлер (`FastAPI` + `rasterio`/`rio-tiler`/`rio-cogeo`) + `CesiumJS`** без необходимости платного токена Cesium Ion. Поддерживаются как 2D-растровые слои (`WebMercatorQuad` PNG), так и настоящий 3D-рельеф по ЦМР (`GeographicTilingScheme` Float32 heightmaps с наклоном камеры).
 
+В правом нижнем углу карты есть компас: поворот на 30°, разворот на север и переключение вида сверху (2D) и под углом (3D).
+
 Подробное обоснование технологий, таксономия классификации GeoTIFF и схемы потоков данных описаны в [docs/architecture.md](docs/architecture.md), а замороженный API-контракт — в [contracts/openapi.json](contracts/openapi.json).
 
 ### Запуск одной командой (Docker Compose)

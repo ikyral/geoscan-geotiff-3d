@@ -26,6 +26,7 @@ import {
   Viewer,
   type ImageryProvider,
 } from "cesium";
+import { MapCompass } from "./MapCompass";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 
 import type { LayerDetail, LayerSummary, RenderParams } from "../types/api";
@@ -260,6 +261,8 @@ export const GlobeViewer = memo(function GlobeViewer({
 }: GlobeViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<Viewer | null>(null);
+  /** The compass subscribes to the camera once the viewer exists (child effects run first). */
+  const [compassViewer, setCompassViewer] = useState<Viewer | null>(null);
   const basemapLayerRef = useRef<ImageryLayer | null>(null);
   const imageryMapRef = useRef<Map<string, { imagery: ImageryLayer; key: string }>>(new Map());
   const layersRef = useRef(layers);
@@ -285,7 +288,6 @@ export const GlobeViewer = memo(function GlobeViewer({
   // Only an explicit pick of the viewer is kept: a theme change moves just the default.
   const [manualBasemap, setManualBasemap] = useState<BasemapId | null>(null);
   const basemap: BasemapId = manualBasemap ?? (theme === "dark" ? "osm-dim" : "osm");
-  const [isOblique, setIsOblique] = useState(false);
   // A boolean, not the queue length: React then skips the per-frame updates while tiles load.
   const [tilesLoading, setTilesLoading] = useState(false);
   const [tileErrors, setTileErrors] = useState<Record<string, number>>({});
@@ -443,6 +445,7 @@ export const GlobeViewer = memo(function GlobeViewer({
       msaaSamples: 1,
     });
     viewerRef.current = viewer;
+    setCompassViewer(viewer);
     viewer.scene.backgroundColor = Color.fromCssColorString("#000000");
     viewer.scene.globe.showGroundAtmosphere = false;
     viewer.scene.globe.maximumScreenSpaceError = 2.0;
@@ -459,7 +462,6 @@ export const GlobeViewer = memo(function GlobeViewer({
       },
     );
     const removeCameraListener = viewer.camera.moveEnd.addEventListener(() => {
-      setIsOblique(viewer.camera.pitch > CesiumMath.toRadians(-70));
       scheduleBackgroundPreloadRef.current();
     });
     // Cesium has no localization: translate the only visible caption of the credit bar.
@@ -510,6 +512,7 @@ export const GlobeViewer = memo(function GlobeViewer({
       terrariumSourceRef.current = null;
       localDemCache.clear();
       terrainProviderRef.current = null;
+      setCompassViewer(null);
       if (!viewer.isDestroyed()) viewer.destroy();
       viewerRef.current = null;
     };
@@ -1079,7 +1082,6 @@ export const GlobeViewer = memo(function GlobeViewer({
             if (flySeq === flySeqRef.current) ensureTerrainClearance();
           },
         });
-        setIsOblique(true);
         viewer.scene.requestRender();
       })();
       return;
@@ -1100,56 +1102,9 @@ export const GlobeViewer = memo(function GlobeViewer({
         duration,
       });
     }
-    setIsOblique(false);
     viewer.scene.requestRender();
   }, [flyTarget, ensureTerrainClearance]);
 
-  const toggleCameraTilt = useCallback(() => {
-    const viewer = viewerRef.current;
-    if (!viewer || viewer.isDestroyed()) return;
-    const canvas = viewer.scene.canvas;
-    const centerPx = new Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2);
-    const ray = viewer.camera.getPickRay(centerPx);
-    let targetCenter =
-      (ray ? viewer.scene.globe.pick(ray, viewer.scene) : undefined) ??
-      viewer.camera.pickEllipsoid(centerPx, viewer.scene.globe.ellipsoid);
-
-    let range = 0;
-    if (targetCenter) {
-      range = Cartesian3.distance(viewer.camera.positionWC, targetCenter);
-    } else {
-      const fallbackLayer = terrainLayer?.bounds_wgs84
-        ? terrainLayer
-        : layersRef.current.find((entry) => entry.visible && entry.layer.bounds_wgs84)?.layer;
-      if (fallbackLayer?.bounds_wgs84) {
-        const [west, south, east, north] = fallbackLayer.bounds_wgs84;
-        const rect = Rectangle.fromDegrees(west, south, east, north);
-        const elev =
-          terrainLayer?.id === fallbackLayer.id && hasValidElevationData(fallbackLayer)
-            ? computeDemElevationStats(fallbackLayer).mean
-            : 0;
-        const sphere = BoundingSphere.fromRectangle3D(rect, viewer.scene.globe.ellipsoid, elev);
-        targetCenter = sphere.center;
-        range = computeLayerCameraFraming(fallbackLayer, sphere.radius, true).range;
-      }
-    }
-    if (!targetCenter) return;
-
-    const nextOblique = !isOblique;
-    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    viewer.camera.flyToBoundingSphere(new BoundingSphere(targetCenter, 0), {
-      offset: new HeadingPitchRange(
-        nextOblique ? CesiumMath.toRadians(25) : 0,
-        nextOblique ? CesiumMath.toRadians(-32) : CesiumMath.toRadians(-89.5),
-        Math.max(range, 500),
-      ),
-      duration: reduceMotion ? 0 : 0.6,
-    });
-    setIsOblique(nextOblique);
-    viewer.scene.requestRender();
-  }, [isOblique, terrainLayer]);
-
-  const isTerrainEnabled = globalTerrain || Boolean(terrainLayer);
   const showTerrainBar = Boolean(
     onSelectTerrain || terrainCandidates.length > 0 || terrainLayer || globalTerrain,
   );
@@ -1198,24 +1153,13 @@ export const GlobeViewer = memo(function GlobeViewer({
                 )}
               </select>
             </label>
-            {isTerrainEnabled && (
-              <>
-                <button
-                  type="button"
-                  className={ui.btn}
-                  aria-pressed={isOblique}
-                  onClick={toggleCameraTilt}
-                >
-                  {isOblique ? "Вид сверху" : "3D-ракурс"}
-                </button>
-              </>
-            )}
           </div>
         )}
 
         {mockMode && <span className={styles.mockBadge}>Демо: тайлы нарисованы в браузере</span>}
       </div>
 
+      <MapCompass viewer={compassViewer} />
       <div className={styles.statusStack}>
         {Object.entries(tileErrors).map(([id, count]) => {
           const terrainId = id.startsWith("terrain:") ? id.slice("terrain:".length) : null;

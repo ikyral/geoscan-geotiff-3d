@@ -76,7 +76,8 @@
 /* Bottom-right column above the Cesium credits: tile warnings, then the loading badge. */
 .statusStack {
   position: absolute;
-  right: 12px;
+  /* Left of the compass column. */
+  right: 60px;
   bottom: 36px;
   display: flex;
   flex-direction: column;

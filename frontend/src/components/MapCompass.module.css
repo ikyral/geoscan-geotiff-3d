@@ -1,0 +1,31 @@
+/* Bottom right of the globe, above the Cesium credits and clear of the tile warnings. */
+.root {
+  position: absolute;
+  right: var(--sp-3);
+  bottom: 44px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-panel);
+  background: var(--sheet);
+  box-shadow: var(--shadow-overlay);
+}
+
+.button {
+  width: 32px;
+  height: 32px;
+}
+
+.arrow {
+  display: inline-flex;
+  transition: transform 80ms linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arrow {
+    transition: none;
+  }
+}
