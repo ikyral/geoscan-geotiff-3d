@@ -553,6 +553,7 @@ def inspect_geotiff_header(
                 )
 
             refined_stats: list[BandStats] = []
+            tight_common_mask: np.ndarray | None = None
             for pos, idx in enumerate(data_bands):
                 raw_band_nodata = (
                     nodatavals[idx - 1]
@@ -564,7 +565,7 @@ def inspect_geotiff_header(
                     if raw_band_nodata is not None
                     else nodata_val
                 )
-                tight_stat, tight_vals, _ = _build_band_stats(
+                tight_stat, tight_vals, tight_valid_mask = _build_band_stats(
                     band_index=idx,
                     raw_band=tight_sample[idx - 1],
                     alpha_arr=tight_alpha,
@@ -576,6 +577,11 @@ def inspect_geotiff_header(
                         transparent_palette_values if idx == data_bands[0] else None
                     ),
                 )
+                tight_common_mask = (
+                    tight_valid_mask
+                    if tight_common_mask is None
+                    else (tight_common_mask & tight_valid_mask)
+                )
                 full_stat = bands_stats[pos]
                 if tight_stat.valid_percent > 0.0:
                     refined_stats.append(
@@ -586,6 +592,12 @@ def inspect_geotiff_header(
                 else:
                     refined_stats.append(full_stat)
             bands_stats = refined_stats
+            # Spectral checks and index ranges must see the same finer sample as the stats:
+            # the whole-canvas sample of a sparse raster comes from a coarse, averaged overview
+            # where an index like NDVI spans a far narrower range than on screen.
+            if tight_common_mask is not None and bool(tight_common_mask.any()):
+                sample_all = tight_sample
+                common_valid_mask = tight_common_mask
 
         datum = resolve_datum(
             crs_wkt or crs.to_wkt(),

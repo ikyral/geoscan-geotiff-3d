@@ -109,7 +109,8 @@ class DatumShift(BaseModel):
 class DatumShiftUpdate(BaseModel):
     """Manual TOWGS84 parameters for a custom CRS; null restores the automatic choice."""
 
-    towgs84: list[float] | None = Field(default=None, min_length=7, max_length=7)
+    # Required but nullable, as in contracts/openapi.json: `{}` must not silently reset.
+    towgs84: list[float] | None = Field(..., min_length=7, max_length=7)
 
 
 class LayerSummary(BaseModel):

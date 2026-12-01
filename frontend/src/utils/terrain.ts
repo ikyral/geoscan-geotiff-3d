@@ -24,11 +24,24 @@ export function terrainBase(layer: LayerDetail): number {
   return stat && stat.valid_percent > 0 ? stat.min : 0;
 }
 
+/** Longitude spans of `[west, east]`; a range across the antimeridian (west > east) is split. */
+function lonSpans(west: number, east: number): Array<[number, number]> {
+  return west <= east
+    ? [[west, east]]
+    : [
+        [west, 180],
+        [-180, east],
+      ];
+}
+
 export function rectIntersectsBounds(
   [west, south, east, north]: Bounds,
   [bw, bs, be, bn]: Bounds,
 ): boolean {
-  return west < be && east > bw && south < bn && north > bs;
+  if (!(south < bn && north > bs)) return false;
+  return lonSpans(west, east).some(([w, e]) =>
+    lonSpans(bw, be).some(([w2, e2]) => w < e2 && e > w2),
+  );
 }
 
 const flatTile = () => new Float32Array(HEIGHTMAP_SIZE * HEIGHTMAP_SIZE);
@@ -57,7 +70,12 @@ export function makeHeightCallback({
   return async (x, y, level) => {
     if (!rectIntersectsBounds(tileRect(x, y, level), bounds)) return flatTile();
     try {
-      return toRelativeHeights(await fetchHeights(level, x, y), base);
+      const raw = await fetchHeights(level, x, y);
+      // A proxy error page or a cut answer would hand Cesium a grid of the wrong size.
+      if (raw.length !== HEIGHTMAP_SIZE * HEIGHTMAP_SIZE) {
+        throw new Error(`Terrain tile has ${raw.length} heights`);
+      }
+      return toRelativeHeights(raw, base);
     } catch (error) {
       onError?.(error);
       return flatTile();

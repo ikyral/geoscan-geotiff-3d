@@ -86,9 +86,15 @@ export async function runBenchmark(
       row.bytes += await fetchTile(layer, z, x, y);
       row.firstTileMs = now() - started;
       const neighbours: Array<[number, number]> = [];
+      const last = 2 ** z - 1;
       for (let dx = -1; dx <= 1; dx += 1) {
         for (let dy = -1; dy <= 1; dy += 1) {
-          if (dx !== 0 || dy !== 0) neighbours.push([x + dx, y + dy]);
+          const nx = x + dx;
+          const ny = y + dy;
+          // Off the tile grid near a pole or the map edge: the tiler would answer 404.
+          if ((dx !== 0 || dy !== 0) && nx >= 0 && ny >= 0 && nx <= last && ny <= last) {
+            neighbours.push([nx, ny]);
+          }
         }
       }
       const sizes = await Promise.all(neighbours.map(([nx, ny]) => fetchTile(layer, z, nx, ny)));
@@ -114,8 +120,13 @@ function round(value: number | null, digits: number): string {
 }
 
 function csvCell(value: string): string {
-  return /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+  // A file name starting with = + - @ would open as a formula in Excel.
+  const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
+
+/** Byte order mark: without it Excel reads UTF-8 as ANSI and garbles Cyrillic names. */
+export const CSV_BOM = "\uFEFF";
 
 export function toCsv(rows: BenchmarkRow[]): string {
   const header = [

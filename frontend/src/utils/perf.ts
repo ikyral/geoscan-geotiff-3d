@@ -7,6 +7,9 @@
 
 const TILE_RE = /\/tiles\/([^/?#]+)\/(terrain\/)?(\d+)\/\d+\/\d+\.(png|f32)(?:[?#]|$)/;
 const FPS_WINDOW_MS = 1000;
+/** Query flag on benchmark tile requests (the tiler ignores unknown parameters). */
+export const BENCH_MARK = "bench=1";
+const BENCH_MARK_RE = /[?&]bench=1(?:&|#|$)/;
 /** At most this many frame timestamps are kept; FPS only looks one second back. */
 const FRAME_HISTORY = 240;
 
@@ -19,8 +22,14 @@ export interface TileUrlInfo {
 export function parseTileUrl(url: string): TileUrlInfo | null {
   const match = TILE_RE.exec(url);
   if (!match) return null;
+  let layerId: string;
+  try {
+    layerId = decodeURIComponent(match[1]);
+  } catch {
+    return null; // A malformed %-sequence is not one of our tiles.
+  }
   return {
-    layerId: decodeURIComponent(match[1]),
+    layerId,
     kind: match[2] ? "terrain" : "imagery",
     z: Number(match[3]),
   };
@@ -94,6 +103,8 @@ type ResourceLike = Pick<PerformanceResourceTiming, "name" | "encodedBodySize" |
 
 export function ingestEntries(store: PerfStore, entries: Iterable<ResourceLike>): void {
   for (const item of entries) {
+    // Benchmark downloads are measured by the benchmark itself, not as globe traffic.
+    if (BENCH_MARK_RE.test(item.name)) continue;
     const info = parseTileUrl(item.name);
     if (info) store.recordTile(info.layerId, item.encodedBodySize, item.responseEnd);
   }

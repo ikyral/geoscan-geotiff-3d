@@ -11,7 +11,19 @@ import {
 import { formatBytes, formatCoordinates, formatPercent, pluralTiles } from "../utils/format";
 import { buildQuickPresets, detectBandRoles, validateExpression } from "../utils/spectral";
 
-const micasense = MOCK_LAYERS.find((l) => l.raster_kind === "multispectral")!;
+const micasenseFile = MOCK_LAYERS.find((l) => l.name === "Micasence_REDEDGE.tif")!;
+/** The jury file has no band names; a camera that writes them gets roles from the text. */
+const BAND_NAMES = [
+  "Blue (475 nm)",
+  "Green (560 nm)",
+  "Red (668 nm)",
+  "Red Edge (717 nm)",
+  "NIR (840 nm)",
+];
+const micasense = {
+  ...micasenseFile,
+  bands_stats: micasenseFile.bands_stats.map((s, i) => ({ ...s, description: BAND_NAMES[i] })),
+};
 
 describe("colormap utils", () => {
   it("round-trips per-band rescale strings and skips garbage", () => {

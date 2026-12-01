@@ -449,6 +449,8 @@ export function GlobeViewer({
       const current = registry.get(layer.id);
 
       if (current && current.key === key) {
+        // Shown again after hiding: time its first tile like a new layer.
+        if (visible && !current.imagery.show) perfStore.markLayerShown(layer.id, performance.now());
         current.imagery.show = visible;
         current.imagery.alpha = opacity;
         continue;
@@ -589,7 +591,10 @@ export function GlobeViewer({
     });
 
     // Look at the relief from the side: straight down a DEM looks like a flat picture.
-    const [west, south, east, north] = bounds;
+    const [west, south, rawEast, north] = bounds;
+    // Across the antimeridian east < west: unwrap so the centre and size stay right.
+    const east = rawEast < west ? rawEast + 360 : rawEast;
+    const centerLon = (((west + east) / 2 + 540) % 360) - 180;
     const radius = Math.max(
       Cartesian3.distance(
         Cartesian3.fromDegrees(west, south),
@@ -602,7 +607,7 @@ export function GlobeViewer({
     const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     viewer.camera.flyToBoundingSphere(
       new BoundingSphere(
-        Cartesian3.fromDegrees((west + east) / 2, (south + north) / 2, relief / 2),
+        Cartesian3.fromDegrees(centerLon, (south + north) / 2, relief / 2),
         radius,
       ),
       {
@@ -625,7 +630,8 @@ export function GlobeViewer({
     if (!viewer || viewer.isDestroyed() || !terrainKey) return;
     viewer.scene.verticalExaggeration = exaggeration;
     viewer.scene.requestRender();
-  }, [exaggeration, terrainKey]);
+    // apiBaseUrl: the terrain effect re-runs on it and its cleanup resets the exaggeration.
+  }, [exaggeration, terrainKey, apiBaseUrl]);
 
   const outlineKey = outlines
     .map((o) => `${o.id}:${o.empty ? 1 : 0}:${o.bounds.join(",")}`)

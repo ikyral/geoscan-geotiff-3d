@@ -1,8 +1,9 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { apiClient, describeError } from "../api/client";
 import type { LayerDetail, LayerSummary, RenderParams } from "../types/api";
 import {
+  CSV_BOM,
   runBenchmark,
   tileToBounds,
   toCsv,
@@ -11,6 +12,7 @@ import {
   type TileFetcher,
 } from "../utils/benchmark";
 import { renderMockTile } from "../utils/mockTiles";
+import { BENCH_MARK } from "../utils/perf";
 import { buildTileUrlTemplate } from "../utils/tileUrl";
 import { BenchmarkTable } from "./BenchmarkTable";
 import { PerfPanel } from "./PerfPanel";
@@ -54,6 +56,13 @@ export function PerfOverlay({
     total: number;
   } | null>(null);
   const runRef = useRef(0);
+  // Closing the page part mid-run must stop the run: it would keep requesting every layer.
+  useEffect(
+    () => () => {
+      runRef.current += 1;
+    },
+    [],
+  );
 
   const fetcher = useCallback<TileFetcher>(
     async (layer, z, x, y) => {
@@ -64,10 +73,11 @@ export function PerfOverlay({
         renderMockTile({ west, south, east, north }, { layer, params, colormaps });
         return 0;
       }
-      const url = buildTileUrlTemplate(layer.id, params, apiBaseUrl)
-        .replace("{z}", String(z))
-        .replace("{x}", String(x))
-        .replace("{y}", String(y));
+      const template = buildTileUrlTemplate(layer.id, params, apiBaseUrl);
+      const url =
+        template.replace("{z}", String(z)).replace("{x}", String(x)).replace("{y}", String(y)) +
+        (template.includes("?") ? "&" : "?") +
+        BENCH_MARK;
       const response = await fetch(url, { cache: "no-store" });
       if (!response.ok) throw new Error(`Сервер ответил ${response.status}`);
       return (await response.arrayBuffer()).byteLength;
@@ -87,6 +97,7 @@ export function PerfOverlay({
       if (!detail) {
         try {
           detail = await apiClient.getLayerDetail(summary.id);
+          if (run !== runRef.current) return;
         } catch (err) {
           if (run !== runRef.current) return;
           rows.push({
@@ -142,7 +153,11 @@ export function PerfOverlay({
           total={bench.total}
           onDownload={(format) =>
             format === "csv"
-              ? download("geoscan-benchmark.csv", toCsv(bench.rows), "text/csv;charset=utf-8")
+              ? download(
+                  "geoscan-benchmark.csv",
+                  CSV_BOM + toCsv(bench.rows),
+                  "text/csv;charset=utf-8",
+                )
               : download("geoscan-benchmark.md", toMarkdown(bench.rows), "text/markdown")
           }
           onClose={() => {

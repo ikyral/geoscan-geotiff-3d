@@ -273,6 +273,7 @@ def _find_band_by_keywords(
 
 _VEGETATION_TOP_SHARE = 5.0
 _MIN_SPECTRAL_PIXELS = 50
+_MIN_SPECTRAL_MARGIN = 0.2
 
 
 def detect_nir_rededge(
@@ -301,9 +302,13 @@ def detect_nir_rededge(
     if int(top.sum()) < 10:
         return None
     first_brighter = float(np.mean(first[top] > second[top]))
-    if first_brighter >= 0.5:
+    second_brighter = float(np.mean(first[top] < second[top]))
+    # Equal or near-equal bands (duplicates, constants, a black margin) carry no evidence.
+    if abs(first_brighter - second_brighter) < _MIN_SPECTRAL_MARGIN:
+        return None
+    if first_brighter > second_brighter:
         return first_pos, second_pos, first_brighter
-    return second_pos, first_pos, 1.0 - first_brighter
+    return second_pos, first_pos, second_brighter
 
 
 _NORMALIZED_DIFF_RE = re.compile(r"^\(b(\d+)-b(\d+)\)/\(b\1\+b\2\)$")

@@ -230,7 +230,7 @@ function pointAnswer(layerId: string): PointQueryResponse {
 beforeEach(() => {
   cesium.viewers.length = 0;
   cesium.handlers.length = 0;
-  cesium.pick = { lon: 17.18, lat: 44.77 };
+  cesium.pick = { lon: 17.17, lat: 44.7857 };
 });
 
 afterEach(() => {
@@ -347,7 +347,7 @@ describe("GlobeViewer point value", () => {
 
   it("answers Enter on the globe with the value under the screen center and closes on Esc", async () => {
     vi.spyOn(apiClient, "queryPoint").mockResolvedValue(pointAnswer(rgb.id));
-    cesium.pick = { lon: 17.18, lat: 44.77 };
+    cesium.pick = { lon: 17.17, lat: 44.7857 };
     renderGlobe([layerState(rgb)]);
     const globe = screen.getByRole("application", { name: /3D-глобус/ });
 

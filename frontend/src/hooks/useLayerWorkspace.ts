@@ -18,6 +18,8 @@ import { PENDING_STATUSES } from "../utils/format";
 
 export const POLL_INTERVAL_MS = 1500;
 export const RECONNECT_INTERVAL_MS = 5000;
+/** A pending layer whose status request failed this many times in a row stops being polled. */
+export const MAX_POLL_FAILURES = 5;
 
 export interface Toast {
   id: number;
@@ -94,6 +96,13 @@ export function useLayerWorkspace(mockMode: boolean) {
   /** Deleted ids: a poll or detail request sent before the delete must not bring them back. */
   const deletedRef = useRef<Set<string>>(new Set());
   const deletingRef = useRef<Set<string>>(new Set());
+  /** Bumped by deletes and uploads: a list request sent before them answers with stale data. */
+  const listEpochRef = useRef(0);
+  /** Per-layer version bumped by a datum change: older detail answers must not overwrite it. */
+  const detailVersionRef = useRef<Map<string, number>>(new Map());
+  const pollFailuresRef = useRef<Map<string, number>>(new Map());
+  /** Pending layers whose status keeps failing: no more polling until "Повторить". */
+  const pollStoppedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     summariesRef.current = summaries;
@@ -137,11 +146,14 @@ export function useLayerWorkspace(mockMode: boolean) {
       const running = detailRequestsRef.current.get(id);
       if (running) return running;
       const mode = apiClient.isMockMode;
+      const version = detailVersionRef.current.get(id) ?? 0;
       const request = (async () => {
         try {
           const detail = await apiClient.getLayerDetail(id);
           // The API mode was switched while the request was in flight: the answer is stale.
           if (apiClient.isMockMode !== mode) return null;
+          // The datum changed meanwhile: this answer still has the old footprint.
+          if ((detailVersionRef.current.get(id) ?? 0) !== version) return null;
           storeDetail(detail, mode);
           return detail;
         } catch (err) {
@@ -194,6 +206,11 @@ export function useLayerWorkspace(mockMode: boolean) {
   const applyList = useCallback(
     (list: LayerSummary[]) => {
       for (const l of list) {
+        // The list was requested after the last delete: a layer listed again (re-indexed by a
+        // rescan) is back for real.
+        deletedRef.current.delete(l.id);
+      }
+      for (const l of list) {
         if (!autoShowRef.current.has(l.id)) continue;
         if (l.status === "error") autoShowRef.current.delete(l.id);
         // The list saw the upload finish before the poll did: reveal it from here.
@@ -226,9 +243,13 @@ export function useLayerWorkspace(mockMode: boolean) {
 
   const refreshList = useCallback(async () => {
     const mode = apiClient.isMockMode;
+    const epoch = listEpochRef.current;
     try {
       const [h, list] = await Promise.all([apiClient.getHealth(), apiClient.listLayers()]);
       if (apiClient.isMockMode !== mode) return null;
+      // Sent before a delete or upload: it would bring a deleted layer back or hide a new one.
+      // The refresh that follows the change brings the fresh list.
+      if (listEpochRef.current !== epoch) return null;
       setHealth(h);
       // Back online: the "no connection" banner is no longer true.
       if (offlineRef.current) setError(null);
@@ -271,6 +292,8 @@ export function useLayerWorkspace(mockMode: boolean) {
 
   /** "Повторить" in the error banner and in the empty catalog: reload instead of waiting. */
   const retry = useCallback(async () => {
+    pollFailuresRef.current.clear();
+    pollStoppedRef.current.clear();
     const list = await refreshList();
     if (list) void pickInitialLayer(list);
   }, [refreshList, pickInitialLayer]);
@@ -299,6 +322,10 @@ export function useLayerWorkspace(mockMode: boolean) {
     seededRef.current.clear();
     deletedRef.current.clear();
     deletingRef.current.clear();
+    detailVersionRef.current.clear();
+    pollFailuresRef.current.clear();
+    pollStoppedRef.current.clear();
+    listEpochRef.current += 1;
     initialPickDoneRef.current = false;
 
     let cancelled = false;
@@ -339,25 +366,36 @@ export function useLayerWorkspace(mockMode: boolean) {
       inFlight = true;
       try {
         const mode = apiClient.isMockMode;
-        const pending = Object.values(summariesRef.current).filter((l) =>
-          PENDING_STATUSES.has(l.status),
+        const pending = Object.values(summariesRef.current).filter(
+          (l) => PENDING_STATUSES.has(l.status) && !pollStoppedRef.current.has(l.id),
         );
+        if (pending.length === 0) return;
         const results = await Promise.allSettled(
           pending.map((l) => apiClient.getLayerDetail(l.id)),
         );
         if (apiClient.isMockMode !== mode) return;
         // A vanished layer (404) or a finished conversion needs a fresh list and health.
         let needsRefresh = false;
-        for (const result of results) {
+        for (const [i, result] of results.entries()) {
+          const layer = pending[i];
           if (result.status !== "fulfilled") {
             // A vanished layer, or a server that went down: the list refresh sorts it out and
             // switches to offline mode with a banner when needed.
             const reason: unknown = result.reason;
             if (isOfflineError(reason) || (reason instanceof ApiError && reason.status === 404)) {
               needsRefresh = true;
+              continue;
+            }
+            // Any other failure (500, a proxy page) would repeat every poll without a word.
+            const failures = (pollFailuresRef.current.get(layer.id) ?? 0) + 1;
+            pollFailuresRef.current.set(layer.id, failures);
+            if (failures >= MAX_POLL_FAILURES) {
+              pollStoppedRef.current.add(layer.id);
+              setError(describeError(reason, `Не удалось получить статус слоя «${layer.name}»`));
             }
             continue;
           }
+          pollFailuresRef.current.delete(layer.id);
           const detail = result.value;
           storeDetail(detail, mode);
           if (!PENDING_STATUSES.has(detail.status)) needsRefresh = true;
@@ -460,6 +498,7 @@ export function useLayerWorkspace(mockMode: boolean) {
       }
       // Drop the layer right away: the list refresh below may fail, the server already forgot it.
       deletedRef.current.add(id);
+      listEpochRef.current += 1;
       autoShowRef.current.delete(id);
       seededRef.current.delete(id);
       setSelectedId((prev) => (prev === id ? null : prev));
@@ -495,6 +534,7 @@ export function useLayerWorkspace(mockMode: boolean) {
   const handleUploaded = useCallback(
     (layers: LayerSummary[]) => {
       setError(null);
+      listEpochRef.current += 1;
       if (layers.some((l) => l.status !== "ready")) {
         pushToast(`Файлов загружено: ${layers.length}. Идёт обработка, слой появится сам.`);
       }
@@ -536,6 +576,9 @@ export function useLayerWorkspace(mockMode: boolean) {
     async (id: string, towgs84: number[] | null): Promise<string | null> => {
       try {
         const detail = await apiClient.updateLayerDatum(id, towgs84);
+        // A detail request sent before the change must not put the old footprint back.
+        detailVersionRef.current.set(id, (detailVersionRef.current.get(id) ?? 0) + 1);
+        detailRequestsRef.current.delete(id);
         storeDetail(detail, mockMode);
         requestFlyTo(detail);
         pushToast(

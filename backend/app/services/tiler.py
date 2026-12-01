@@ -537,6 +537,19 @@ def _crs_override(detail: LayerDetail) -> str | None:
     return reprojection_override_wkt(detail.datum_shift, detail.crs_wkt)
 
 
+_PreviewKey = tuple[str, str, int, tuple[float, ...] | None]
+
+
+def _georef_key(detail: LayerDetail) -> tuple[float, ...] | None:
+    """Datum part of every render cache key.
+
+    A request that read the layer row before a datum PUT can finish after the generation bump;
+    keying on the shift keeps its old-datum output from being served under the new datum.
+    """
+    shift = detail.datum_shift
+    return tuple(shift.towgs84) if shift is not None and shift.towgs84 is not None else None
+
+
 def _active_path(record: StoredLayerRecord) -> Path:
     if record.cog_path is not None and record.cog_path.exists():
         return record.cog_path
@@ -705,7 +718,7 @@ class TileService:
         self._raw_cache: LRUCache[tuple[Any, ...], tuple[np.ndarray, np.ndarray]] = LRUCache(
             maxsize=max(eff_raw_size, 1)
         )
-        self._preview_cache: LRUCache[tuple[str, str, int], bytes] = LRUCache(maxsize=128)
+        self._preview_cache: LRUCache[_PreviewKey, bytes] = LRUCache(maxsize=128)
         self._meta_cache: LRUCache[tuple[int, str, str, int, str | None], _DatasetMeta] = LRUCache(
             maxsize=256
         )
@@ -715,7 +728,7 @@ class TileService:
         self._lock = threading.Lock()
         self._layer_generations: dict[str, int] = {}
         self._inflight_tiles: dict[tuple[Any, ...], threading.Event] = {}
-        self._inflight_previews: dict[tuple[str, str, int], threading.Event] = {}
+        self._inflight_previews: dict[_PreviewKey, threading.Event] = {}
         self._close_epoch = 0
         self._thread_states: list[_ThreadDatasetState] = []
         self._local = threading.local()
@@ -1173,6 +1186,7 @@ class TileService:
             round(z_factor, 4),
             eff_resampling,
             eff_nodata,
+            _georef_key(detail),
         )
         return _PreparedTileRequest(
             detail=detail,
@@ -1830,6 +1844,7 @@ class TileService:
                 tile_buffer,
                 prep.eff_resampling,
                 prep.eff_nodata,
+                _georef_key(detail),
             )
             raw_entry: tuple[np.ndarray, np.ndarray] | None = None
             if self._cache_enabled:
@@ -1985,7 +2000,7 @@ class TileService:
         if detail.raster_kind != "dem_elevation":
             raise ValueError("Terrain is available only for elevation (DEM) layers.")
         generation, _ = self._current_generation_and_epoch(detail.id)
-        cache_key = (detail.id, "terrain", z, x, y, size, generation)
+        cache_key = (detail.id, "terrain", z, x, y, size, generation, _georef_key(detail))
         if self._cache_enabled:
             with self._lock:
                 cached = self._cache.get(cache_key)
@@ -2023,7 +2038,7 @@ class TileService:
         if not self._cache_enabled:
             return None
         path_key = str(record.cog_path if record.cog_path is not None else record.source_path)
-        preview_key = (record.detail.id, path_key, max_size)
+        preview_key = (record.detail.id, path_key, max_size, _georef_key(record.detail))
         with self._lock:
             return self._preview_cache.get(preview_key)
 
@@ -2031,7 +2046,7 @@ class TileService:
         """Render a PNG thumbnail preview using the layer's default render configuration."""
         detail = record.detail
         active_path = _active_path(record)
-        preview_key = (detail.id, str(active_path), max_size)
+        preview_key = (detail.id, str(active_path), max_size, _georef_key(detail))
         event: threading.Event | None = None
         is_leader = False
         if self._cache_enabled:

@@ -36,7 +36,7 @@ describe("StyleControls", () => {
     expect(params.expression).toBe("(b5-b3)/(b5+b3)");
     expect(params.bidx).toBeNull();
     expect(params.colormap).toBe("rdylgn");
-    expect(params.rescale).toBe("-0.2,0.9");
+    expect(params.rescale).toBe("-0.03,0.36");
     expect(screen.getByRole("button", { name: "Спектральный индекс" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -74,7 +74,7 @@ describe("StyleControls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Авто" }));
 
     await waitFor(() => expect(onChange).toHaveBeenCalled());
-    expect(onChange.mock.lastCall?.[0].rescale).toBe("124,235.5");
+    expect(onChange.mock.lastCall?.[0].rescale).toBe("87.809742,125.090776");
   });
 
   it("rejects expressions outside the whitelist without emitting them", async () => {
@@ -113,7 +113,7 @@ describe("StyleControls", () => {
       "true",
     );
     expect(screen.getByLabelText(/Диапазон растяжения/)).toHaveValue(
-      "1900,17500;2400,16800;1800,14200",
+      "7530.62,31817;8411,32103.7;8416.66,29720",
     );
     await new Promise((r) => setTimeout(r, 30));
     expect(onChange).not.toHaveBeenCalled();
