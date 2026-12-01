@@ -2,7 +2,6 @@ import type {
   HealthResponse,
   LayerDetail,
   LayerSummary,
-  PointQueryResponse,
   PresetsResponse,
   RescanResponse,
   UploadResponse,
@@ -310,44 +309,6 @@ export class ApiClient {
     await this.request<void>(`/api/layers/${encodeURIComponent(layerId)}`, {
       method: "DELETE",
     });
-  }
-
-  async queryPoint(
-    layerId: string,
-    lon: number,
-    lat: number,
-    expression?: string,
-    signal?: AbortSignal,
-  ): Promise<PointQueryResponse> {
-    if (this.mockMode) {
-      const layer = this.findMockLayer(layerId);
-      const frac = (band: number) => Math.abs(Math.sin(lon * 997 + lat * 613 + band));
-      const bandValues: Record<string, number | null> = {};
-      for (const band of layer.data_bands) {
-        const stat = layer.bands_stats.find((s) => s.band_index === band);
-        const value = stat ? stat.p2 + frac(band) * (stat.p98 - stat.p2) : frac(band) * 255;
-        bandValues[`b${band}`] = Number(value.toFixed(2));
-      }
-      const categories = layer.categories ?? [];
-      const category = categories.length
-        ? categories[Math.floor(frac(0) * categories.length) % categories.length]
-        : null;
-      if (category) bandValues.b1 = category.value;
-      return {
-        layer_id: layerId,
-        lon,
-        lat,
-        band_values: bandValues,
-        expression_value: expression ? Number((frac(7) * 1.1 - 0.2).toFixed(3)) : null,
-        category_label: category?.label ?? null,
-      };
-    }
-    const qs = new URLSearchParams({ lon: String(lon), lat: String(lat) });
-    if (expression) qs.set("expression", expression);
-    return this.request<PointQueryResponse>(
-      `/api/layers/${encodeURIComponent(layerId)}/point?${qs.toString()}`,
-      { signal },
-    );
   }
 }
 

@@ -28,8 +28,7 @@ import {
 } from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 
-import { apiClient, describeError, isAbortError } from "../api/client";
-import type { LayerDetail, LayerSummary, PointQueryResponse, RenderParams } from "../types/api";
+import type { LayerDetail, LayerSummary, RenderParams } from "../types/api";
 import {
   computeDemElevationStats,
   computeLayerCameraFraming,
@@ -41,7 +40,7 @@ import {
   LOCAL_DEM_NODATA_SENTINEL,
   splitLonIntervals,
 } from "../utils/demTerrainProvider";
-import { formatCoordinates, formatNumber, pluralTiles } from "../utils/format";
+import { formatNumber, pluralTiles } from "../utils/format";
 import { TerrariumTileSource } from "../utils/globalTerrainSource";
 import {
   createMockGlobalTerrainSource,
@@ -171,15 +170,6 @@ const BASEMAPS: Array<{
   },
 ];
 
-interface HudState {
-  lon: number;
-  lat: number;
-  layer: LayerDetail | null;
-  loading: boolean;
-  result: PointQueryResponse | null;
-  error: string | null;
-}
-
 interface FlyClearanceGuard {
   centerCarto: Cartographic;
   rect: Rectangle;
@@ -190,13 +180,6 @@ interface FlyClearanceGuard {
   minClearanceM: number;
   flightFinished: boolean;
   active: boolean;
-}
-
-function containsPoint(layer: LayerDetail, lon: number, lat: number): boolean {
-  if (!layer.bounds_wgs84) return false;
-  const [west, south, east, north] = layer.bounds_wgs84;
-  if (lat < south || lat > north) return false;
-  return splitLonIntervals(west, east).some(([w, e]) => lon >= w && lon <= e);
 }
 
 function boundsOverlap(
@@ -216,14 +199,6 @@ function parseNodata(nodata: number | string | null | undefined): number | null 
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
-}
-
-/** Esc typed into a form field belongs to that field, not to the overlays. */
-function isTypingTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName))
-  );
 }
 
 function createLayerProvider(
@@ -301,8 +276,6 @@ export const GlobeViewer = memo(function GlobeViewer({
   const terrainLiftPendingRef = useRef(false);
   const tileReadyRafRef = useRef<number | null>(null);
   const flySeqRef = useRef(0);
-  const querySeqRef = useRef(0);
-  const pointAbortRef = useRef<AbortController | null>(null);
   /** Old imagery kept under its replacement so a style change does not blank the layer. */
   const retiringRef = useRef<Array<{ imagery: ImageryLayer; replacement: ImageryLayer }>>([]);
   const retireTimerRef = useRef<number | null>(null);
@@ -310,7 +283,6 @@ export const GlobeViewer = memo(function GlobeViewer({
   const [manualBasemap, setManualBasemap] = useState<BasemapId | null>(null);
   const basemap: BasemapId = manualBasemap ?? (theme === "dark" ? "osm-dim" : "osm");
   const [isOblique, setIsOblique] = useState(false);
-  const [hud, setHud] = useState<HudState | null>(null);
   // A boolean, not the queue length: React then skips the per-frame updates while tiles load.
   const [tilesLoading, setTilesLoading] = useState(false);
   const [tileErrors, setTileErrors] = useState<Record<string, number>>({});
@@ -421,75 +393,6 @@ export const GlobeViewer = memo(function GlobeViewer({
     }
   }, []);
 
-  const handleClickRef = useRef<(position: Cartesian2) => void>(() => undefined);
-  handleClickRef.current = (position: Cartesian2) => {
-    const viewer = viewerRef.current;
-    if (!viewer || viewer.isDestroyed()) return;
-    const ray = viewer.camera.getPickRay(position);
-    const cartesian =
-      (ray ? viewer.scene.globe.pick(ray, viewer.scene) : undefined) ??
-      viewer.camera.pickEllipsoid(position, viewer.scene.globe.ellipsoid);
-    if (!cartesian) return;
-    const carto = Cartographic.fromCartesian(cartesian);
-    const lon = CesiumMath.toDegrees(carto.longitude);
-    const lat = CesiumMath.toDegrees(carto.latitude);
-
-    const active = layersRef.current.filter(
-      (entry) => entry.visible && entry.layer.status === "ready" && entry.layer.bounds_wgs84,
-    );
-    const target = active.find((entry) => containsPoint(entry.layer, lon, lat));
-    const seq = ++querySeqRef.current;
-    // The server would still read the previous point from disk: cancel it.
-    pointAbortRef.current?.abort();
-    pointAbortRef.current = null;
-    if (!target) {
-      setHud({
-        lon,
-        lat,
-        layer: null,
-        loading: false,
-        result: null,
-        error: active.length
-          ? "В этой точке нет данных включённых слоёв"
-          : "Включите слой в списке, чтобы узнать значение в точке",
-      });
-      return;
-    }
-
-    setHud({ lon, lat, layer: target.layer, loading: true, result: null, error: null });
-    const controller = new AbortController();
-    pointAbortRef.current = controller;
-    apiClient
-      .queryPoint(
-        target.layer.id,
-        lon,
-        lat,
-        target.params.expression ?? undefined,
-        controller.signal,
-      )
-      .then((result) => {
-        if (seq === querySeqRef.current) {
-          setHud((prev) => prev && { ...prev, loading: false, result });
-        }
-      })
-      .catch((err: unknown) => {
-        if (seq === querySeqRef.current && !isAbortError(err)) {
-          const message = describeError(err, "Не удалось получить значение в точке");
-          setHud((prev) => prev && { ...prev, loading: false, error: message });
-        }
-      });
-  };
-
-  /** Keyboard route to the point query: Enter asks for the value under the screen center. */
-  const onGlobeKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    if (event.target !== event.currentTarget) return;
-    const canvas = viewerRef.current?.scene.canvas;
-    if (!canvas) return;
-    event.preventDefault();
-    handleClickRef.current(new Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2));
-  };
-
   useEffect(() => {
     const setHostLimit = (urlOrOrigin: string) => {
       try {
@@ -568,10 +471,6 @@ export const GlobeViewer = memo(function GlobeViewer({
     });
 
     const handler = new ScreenSpaceEventHandler(viewer.scene.canvas);
-    handler.setInputAction(
-      (click: ScreenSpaceEventHandler.PositionedEvent) => handleClickRef.current(click.position),
-      ScreenSpaceEventType.LEFT_CLICK,
-    );
     const cancelCameraGuard = () => {
       activeFlyGuardRef.current = null;
       terrainLiftPendingRef.current = false;
@@ -585,10 +484,7 @@ export const GlobeViewer = memo(function GlobeViewer({
     const registry = imageryMapRef.current;
     const localDemCache = localDemCacheRef.current;
     return () => {
-      // The answer would land in an unmounted component: let the server stop reading.
       unmountedRef.current = true;
-      pointAbortRef.current?.abort();
-      pointAbortRef.current = null;
       if (tileErrorTimerRef.current !== null) window.clearTimeout(tileErrorTimerRef.current);
       tileErrorTimerRef.current = null;
       if (retireTimerRef.current !== null) window.clearTimeout(retireTimerRef.current);
@@ -615,20 +511,6 @@ export const GlobeViewer = memo(function GlobeViewer({
     };
   }, [flushRetiring]);
 
-  // Answers from the other API mode are meaningless: close the HUD and drop the query.
-  useEffect(() => {
-    querySeqRef.current += 1;
-    pointAbortRef.current?.abort();
-    pointAbortRef.current = null;
-    setHud(null);
-  }, [mockMode]);
-
-  // The HUD describes a layer that was hidden or deleted since the click.
-  useEffect(() => {
-    const id = hud?.layer?.id;
-    if (id && !layers.some((entry) => entry.visible && entry.layer.id === id)) setHud(null);
-  }, [layers, hud]);
-
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
@@ -643,7 +525,6 @@ export const GlobeViewer = memo(function GlobeViewer({
   }, [basemap]);
 
   const colormapsVersion = Object.keys(colormaps).join(",");
-  const closeHud = useCallback(() => setHud(null), []);
 
   useEffect(() => {
     const viewer = viewerRef.current;
@@ -1269,14 +1150,7 @@ export const GlobeViewer = memo(function GlobeViewer({
 
   return (
     <div className={styles.root}>
-      <div
-        ref={containerRef}
-        className={styles.canvas}
-        tabIndex={0}
-        role="application"
-        aria-label="3D-глобус. Enter: значение в точке в центре экрана"
-        onKeyDown={onGlobeKeyDown}
-      />
+      <div ref={containerRef} className={styles.canvas} role="application" aria-label="3D-глобус" />
 
       <div className={styles.topBar}>
         <label className={styles.basemap}>
@@ -1369,96 +1243,6 @@ export const GlobeViewer = memo(function GlobeViewer({
         })}
         {tilesLoading && <span className={styles.tilesBadge}>Загружаю тайлы…</span>}
       </div>
-
-      {hud && <PointHud hud={hud} onClose={closeHud} returnFocus={containerRef} />}
     </div>
   );
 });
-
-/** `b3` from the API becomes "Канал 3". */
-function bandName(key: string): string {
-  const match = /^b(\d+)$/.exec(key);
-  return match ? `Канал ${match[1]}` : key;
-}
-
-function PointHud({
-  hud,
-  onClose,
-  returnFocus,
-}: {
-  hud: HudState;
-  onClose: () => void;
-  returnFocus: { current: HTMLElement | null };
-}) {
-  const rootRef = useRef<HTMLElement | null>(null);
-  // Closing from the keyboard must not drop focus onto <body>: go back to the globe.
-  const close = useCallback(() => {
-    const root = rootRef.current;
-    const focusInside = root !== null && root.contains(document.activeElement);
-    onClose();
-    if (focusInside) returnFocus.current?.focus({ preventScroll: true });
-  }, [onClose, returnFocus]);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isTypingTarget(event.target)) close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
-
-  const category = hud.result?.category_label
-    ? hud.layer?.categories?.find((c) => c.label === hud.result?.category_label)
-    : undefined;
-  const bandEntries = Object.entries(hud.result?.band_values ?? {});
-
-  return (
-    <aside ref={rootRef} className={styles.hud} aria-label="Значение в точке" aria-live="polite">
-      <div className={styles.hudHeader}>
-        <span className={styles.hudTitle}>Значение в точке</span>
-        <button type="button" className={ui.iconBtn} aria-label="Закрыть" onClick={close}>
-          ×
-        </button>
-      </div>
-      <p className={`${styles.coords} tabular`}>{formatCoordinates(hud.lat, hud.lon)}</p>
-      {hud.layer && (
-        <p className={styles.hudLayer} title={hud.layer.name}>
-          {hud.layer.name}
-        </p>
-      )}
-      {hud.loading && <p className={ui.hint}>Запрашиваю значение…</p>}
-      {hud.error && <p className={ui.errorText}>{hud.error}</p>}
-      {hud.result && (
-        <dl className={styles.values}>
-          {bandEntries.map(([band, value]) => (
-            <div key={band} className={styles.valueRow}>
-              <dt>{bandName(band)}</dt>
-              <dd className="tabular">{value === null ? "нет данных" : formatNumber(value, 4)}</dd>
-            </div>
-          ))}
-          {hud.result.expression_value !== null && (
-            <div className={styles.valueRow}>
-              <dt>Индекс</dt>
-              <dd className="tabular">{formatNumber(hud.result.expression_value, 4)}</dd>
-            </div>
-          )}
-          {hud.result.category_label && (
-            <div className={styles.valueRow}>
-              <dt>Класс</dt>
-              <dd>
-                {category && (
-                  <span
-                    className={styles.swatch}
-                    style={{ background: category.color_hex }}
-                    aria-hidden="true"
-                  />
-                )}
-                {hud.result.category_label}
-              </dd>
-            </div>
-          )}
-        </dl>
-      )}
-    </aside>
-  );
-}
