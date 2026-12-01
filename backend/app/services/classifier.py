@@ -125,7 +125,8 @@ def _format_num(value: float) -> str:
         return "0"
     if abs(rounded - round(rounded)) < 1e-6:
         return str(int(round(rounded)))
-    return f"{rounded:g}"
+    # Not plain ":g": its 6 significant digits turn 1000004.93 into "1e+06".
+    return f"{rounded:.15g}"
 
 
 def _format_single_rescale(stat: BandStats | None) -> str | None:
