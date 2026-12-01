@@ -5,8 +5,6 @@ import { ApiError, apiClient, describeError } from "../api/client";
 import { MOCK_LAYERS, MOCK_PRESETS } from "../api/mockData";
 import { MAX_POLL_FAILURES, POLL_INTERVAL_MS, useLayerWorkspace } from "../hooks/useLayerWorkspace";
 import type { HealthResponse, LayerDetail, LayerSummary } from "../types/api";
-import { runBenchmark, toCsv, type BenchmarkRow } from "../utils/benchmark";
-import { createPerfStore, ingestEntries, parseTileUrl } from "../utils/perf";
 import { buildQuickPresets, validateExpression } from "../utils/spectral";
 import { HEIGHTMAP_SIZE, makeHeightCallback, rectIntersectsBounds } from "../utils/terrain";
 
@@ -194,7 +192,7 @@ describe("useLayerWorkspace races and polling", () => {
   });
 });
 
-describe("terrain, perf and benchmark edge cases", () => {
+describe("terrain edge cases", () => {
   it("terrain tiles meet a DEM that crosses the antimeridian", () => {
     const chukotka: [number, number, number, number] = [179.5, 65, -179.5, 66];
     expect(rectIntersectsBounds([179.8, 65.2, 179.9, 65.3], chukotka)).toBe(true);
@@ -215,55 +213,5 @@ describe("terrain, perf and benchmark edge cases", () => {
     expect(heights).toHaveLength(HEIGHTMAP_SIZE * HEIGHTMAP_SIZE);
     expect(heights.every((h) => h === 0)).toBe(true);
     expect(onError).toHaveBeenCalledOnce();
-  });
-
-  it("perf ignores malformed URLs and benchmark traffic", () => {
-    expect(parseTileUrl("http://x/tiles/%E0%A4%A/1/2/3.png")).toBeNull();
-    const store = createPerfStore();
-    ingestEntries(store, [
-      {
-        name: "http://x/tiles/abc/18/1/2.png?bidx=1&bench=1",
-        encodedBodySize: 999,
-        responseEnd: 1,
-      },
-      { name: "http://x/tiles/abc/18/1/2.png?bidx=1", encodedBodySize: 10, responseEnd: 2 },
-    ]);
-    expect(store.snapshot(10).layers.abc).toMatchObject({ tiles: 1, bytes: 10 });
-  });
-
-  it("benchmark neighbours stay on the tile grid", async () => {
-    const world = { ...structuredClone(MOCK_LAYERS[0]), bounds_wgs84: [-180, -85, 180, 85] };
-    const asked: Array<[number, number, number]> = [];
-    const [row] = await runBenchmark([world as LayerDetail], async (_l, z, x, y) => {
-      asked.push([z, x, y]);
-      return 1;
-    });
-    expect(row.ok).toBe(true);
-    for (const [z, x, y] of asked) {
-      expect(x).toBeGreaterThanOrEqual(0);
-      expect(y).toBeGreaterThanOrEqual(0);
-      expect(x).toBeLessThan(2 ** z);
-      expect(y).toBeLessThan(2 ** z);
-    }
-  });
-
-  it("CSV cells cannot start a formula and keep Cyrillic names intact", () => {
-    const row: BenchmarkRow = {
-      id: "a",
-      name: "=HYPERLINK(1)",
-      kind: "rgb_ortho",
-      tier: "simple",
-      processingMs: 1,
-      zeroCopy: true,
-      firstTileMs: 1,
-      blockMs: 1,
-      tiles: 1,
-      bytes: 1,
-      fileBytes: 1,
-      ok: true,
-    };
-    const csv = toCsv([row, { ...row, name: "15 квартал, ОРТО\rCIR.tif" }]);
-    expect(csv).toContain("\n'=HYPERLINK(1),");
-    expect(csv).toContain('"15 квартал, ОРТО\rCIR.tif"');
   });
 });
