@@ -38,17 +38,22 @@ def test_stale_render_after_datum_change_is_not_served_under_new_datum(tmp_path:
     west, south, east, north = old.detail.bounds_wgs84
     tile = TMS.tile(0.5 * (west + east), 0.5 * (south + north), 19)
 
+    # Terrain uses the geographic tiling scheme: 2^(z+1) x 2^z tiles over the globe.
+    tz = 22  # the fixture is ~0.7 m tall: vertices must be denser than that
+    tx = int((0.5 * (west + east) + 180.0) / (360.0 / (2 << tz)))
+    ty = int((90.0 - 0.5 * (south + north)) / (180.0 / (1 << tz)))
+
     tiler = TileService()
     tiler.invalidate_layer(old.detail.id)  # the rescan bumped the generation ...
     stale = tiler.render_tile(record=old, z=tile.z, x=tile.x, y=tile.y)  # ... old row finishes
-    stale_heights = tiler.render_heightmap(old, tile.z, tile.x, tile.y)
+    stale_heights = tiler.render_terrain_tile(record=old, z=tz, x=tx, y=ty)
 
     served = tiler.render_tile(record=new, z=tile.z, x=tile.x, y=tile.y)
-    served_heights = tiler.render_heightmap(new, tile.z, tile.x, tile.y)
+    served_heights = tiler.render_terrain_tile(record=new, z=tz, x=tx, y=ty)
     fresh = TileService()
     assert served == fresh.render_tile(record=new, z=tile.z, x=tile.x, y=tile.y)
     assert served != stale
-    assert served_heights == fresh.render_heightmap(new, tile.z, tile.x, tile.y)
+    assert served_heights == fresh.render_terrain_tile(record=new, z=tz, x=tx, y=ty)
     assert served_heights != stale_heights
 
 

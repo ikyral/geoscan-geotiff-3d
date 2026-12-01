@@ -93,6 +93,18 @@
   font-weight: 600;
 }
 
+.terrainBadge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-ink);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: var(--step--1);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
 .meta {
   display: flex;
   align-items: center;
@@ -156,7 +168,7 @@
 
 .opacity {
   display: grid;
-  grid-template-columns: auto 1fr 36px;
+  grid-template-columns: auto 1fr 42px;
   align-items: center;
   gap: var(--sp-2);
   font-size: var(--step--1);

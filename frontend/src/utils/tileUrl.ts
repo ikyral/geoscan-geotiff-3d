@@ -1,4 +1,11 @@
-import type { LayerDetail, RenderParams } from "../types/api";
+import type { RenderParams, ResamplingMethod } from "../types/api";
+
+export interface TerrainTileOptions {
+  size?: number;
+  resampling?: ResamplingMethod;
+  nodata?: number | null;
+  fill?: number;
+}
 
 /**
  * Build a CesiumJS-compatible XYZ tile URL template without escaping `{z}`, `{x}`, `{y}`.
@@ -46,14 +53,34 @@ export function buildTileUrlTemplate(
   return qs ? `${path}?${qs}` : path;
 }
 
-/** Heightmap tile of a DEM layer. */
-export function terrainTileUrl(
-  layer: Pick<LayerDetail, "id">,
-  z: number,
-  x: number,
-  y: number,
+/**
+ * Build a CesiumJS-compatible Float32 terrain tile URL template without escaping `{z}`, `{x}`, `{y}`.
+ */
+export function buildTerrainTileUrlTemplate(
+  layerId: string,
+  options?: TerrainTileOptions,
   baseUrl = "",
 ): string {
-  const base = baseUrl.replace(/\/+$/, "");
-  return `${base}/tiles/${encodeURIComponent(layer.id)}/terrain/${z}/${x}/${y}.f32`;
+  const cleanBase = baseUrl.replace(/\/+$/, "");
+  const path = `${cleanBase}/tiles/${encodeURIComponent(layerId)}/terrain/{z}/{x}/{y}.f32`;
+  if (!options) {
+    return path;
+  }
+
+  const query = new URLSearchParams();
+  if (options.size !== undefined) {
+    query.set("size", String(options.size));
+  }
+  if (options.resampling !== undefined) {
+    query.set("resampling", options.resampling);
+  }
+  if (options.nodata !== undefined && options.nodata !== null) {
+    query.set("nodata", String(options.nodata));
+  }
+  if (options.fill !== undefined) {
+    query.set("fill", String(options.fill));
+  }
+
+  const qs = query.toString();
+  return qs ? `${path}?${qs}` : path;
 }

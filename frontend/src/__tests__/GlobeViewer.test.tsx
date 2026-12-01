@@ -27,8 +27,9 @@ const cesium = vi.hoisted(() => {
     errorEvent = new FakeEvent();
     tilingScheme = { tileXYToRectangle: () => ({ west: 0, south: 0, east: 0, north: 0 }) };
     requestImage: unknown = null;
-    constructor(options: { url: string; rectangle?: unknown }) {
-      this.url = options.url;
+    constructor(options: { url: string | { url: string }; rectangle?: unknown }) {
+      // Server tiles come wrapped in a Resource (it carries the Accept header for WebP).
+      this.url = typeof options.url === "string" ? options.url : options.url.url;
       this.rectangle = options.rectangle;
     }
   }
@@ -91,12 +92,16 @@ const cesium = vi.hoisted(() => {
     scene = {
       backgroundColor: null as unknown,
       canvas: Object.assign(document.createElement("canvas"), {}),
-      globe: { ellipsoid: {}, tileLoadProgressEvent: new FakeEvent() },
+      globe: { ellipsoid: {} as unknown, tileLoadProgressEvent: new FakeEvent() },
       postRender: new FakeEvent(),
       requestRender: () => undefined,
     };
     camera = {
       flyTo: vi.fn(),
+      moveEnd: new FakeEvent(),
+      computeViewRectangle: () => undefined,
+      // No terrain surface in the fake: the click falls back to the ellipsoid pick below.
+      getPickRay: () => undefined,
       pickEllipsoid: (position: { x: number; y: number }) => {
         state.lastPickPosition = position;
         return state.pick
@@ -166,7 +171,33 @@ const cesium = vi.hoisted(() => {
   });
 });
 
-vi.mock("cesium", () => cesium.module);
+// Real Cesium for what the terrain code builds (tiling schemes, terrain data), fakes for the viewer.
+vi.mock("cesium", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("cesium")>();
+  // Camera framing does real geodesy: give the fake viewer the real WGS84 ellipsoid.
+  class Viewer extends cesium.module.Viewer {
+    constructor() {
+      super();
+      this.scene.globe.ellipsoid = actual.Ellipsoid.WGS84;
+    }
+  }
+  return {
+    ...actual,
+    ...cesium.module,
+    Viewer,
+    Cartographic: {
+      fromDegrees: actual.Cartographic.fromDegrees,
+      fromRadians: actual.Cartographic.fromRadians,
+      ...cesium.module.Cartographic,
+    },
+    // Keep the real static helpers (center, contains...) next to the fake fromDegrees.
+    Rectangle: {
+      center: actual.Rectangle.center,
+      contains: actual.Rectangle.contains,
+      ...cesium.module.Rectangle,
+    },
+  };
+});
 vi.mock("cesium/Build/Cesium/Widgets/widgets.css", () => ({}));
 
 type FakeImagery = InstanceType<typeof cesium.module.ImageryLayer>;

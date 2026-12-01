@@ -217,6 +217,9 @@ export class ApiClient {
     signal?: AbortSignal,
   ): Promise<UploadResponse> {
     if (this.mockMode) {
+      if (signal?.aborted) {
+        throw new ApiError(0, UPLOAD_CANCELLED);
+      }
       onProgress?.(0.5);
       const added: LayerSummary[] = files.map((file, idx) => {
         const id = `mock-upload-${Date.now()}-${idx}`;

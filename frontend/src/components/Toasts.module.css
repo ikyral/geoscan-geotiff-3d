@@ -1,8 +1,10 @@
-/* Under the basemap picker, clear of the point HUD (bottom left) and tile warnings (bottom right). */
+/* Bottom-center above the Cesium credits, clear of the point HUD (bottom left) and tile warnings (bottom right). */
 .stack {
   position: absolute;
-  top: 100px;
-  left: 12px;
+  top: auto;
+  bottom: 36px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);

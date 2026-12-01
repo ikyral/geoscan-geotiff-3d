@@ -175,9 +175,13 @@ def _elevation_reason(
     text: str,
 ) -> str | None:
     """Why the single band looks like heights, or None when nothing points to a DEM."""
-    if dtype not in ("float32", "float64", "int16"):
+    if dtype not in ("float32", "float64", "int16", "uint16"):
         return None
-    if nodata_val is not None and any(abs(nodata_val - s) < 1e-6 for s in _ELEV_NODATA_SENTINELS):
+    if (
+        dtype != "uint16"
+        and nodata_val is not None
+        and any(abs(nodata_val - s) < 1e-6 for s in _ELEV_NODATA_SENTINELS)
+    ):
         return f"{dtype}, nodata = {_format_num(nodata_val)}: так помечают пустоты в DEM"
     if crs_wkt is not None:
         upper_wkt = crs_wkt.upper()
@@ -383,6 +387,9 @@ def _build_multispectral_presets(
             else:
                 nir, re_band = data_bands[3], data_bands[4]
                 evidence = f"данных мало, принят порядок камеры MicaSense: NIR = {nir}"
+        if len({blue, green, red, re_band, nir}) != 5:
+            blue, green, red, re_band, nir = data_bands[:5]
+            evidence = f"каналы совпали, принят порядок по номерам: NIR = {nir}"
         if trace is not None:
             trace.add("nir_rededge", question, True, evidence)
 

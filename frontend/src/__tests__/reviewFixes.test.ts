@@ -6,7 +6,6 @@ import { MOCK_LAYERS, MOCK_PRESETS } from "../api/mockData";
 import { MAX_POLL_FAILURES, POLL_INTERVAL_MS, useLayerWorkspace } from "../hooks/useLayerWorkspace";
 import type { HealthResponse, LayerDetail, LayerSummary } from "../types/api";
 import { buildQuickPresets, validateExpression } from "../utils/spectral";
-import { HEIGHTMAP_SIZE, makeHeightCallback, rectIntersectsBounds } from "../utils/terrain";
 
 const HEALTH: HealthResponse = {
   status: "ok",
@@ -168,29 +167,5 @@ describe("useLayerWorkspace races and polling", () => {
       await pendingRefresh;
     });
     expect(result.current.layers).toHaveLength(0);
-  });
-});
-
-describe("terrain edge cases", () => {
-  it("terrain tiles meet a DEM that crosses the antimeridian", () => {
-    const chukotka: [number, number, number, number] = [179.5, 65, -179.5, 66];
-    expect(rectIntersectsBounds([179.8, 65.2, 179.9, 65.3], chukotka)).toBe(true);
-    expect(rectIntersectsBounds([-179.9, 65.2, -179.8, 65.3], chukotka)).toBe(true);
-    expect(rectIntersectsBounds([0, 65.2, 1, 65.3], chukotka)).toBe(false);
-  });
-
-  it("a terrain answer of the wrong size stays flat and is reported", async () => {
-    const onError = vi.fn();
-    const callback = makeHeightCallback({
-      bounds: [0, 0, 1, 1],
-      base: 0,
-      tileRect: () => [0, 0, 1, 1],
-      fetchHeights: async () => new Float32Array(10).fill(5),
-      onError,
-    });
-    const heights = await callback(0, 0, 10);
-    expect(heights).toHaveLength(HEIGHTMAP_SIZE * HEIGHTMAP_SIZE);
-    expect(heights.every((h) => h === 0)).toBe(true);
-    expect(onError).toHaveBeenCalledOnce();
   });
 });

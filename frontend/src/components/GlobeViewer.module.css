@@ -10,10 +10,20 @@
 }
 
 /* Overlays on the globe: panel background with a thin border. */
-.basemap {
+.topBar {
   position: absolute;
   top: 12px;
   left: 12px;
+  right: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.basemap {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
@@ -22,18 +32,49 @@
   background: var(--sheet);
   box-shadow: var(--shadow-overlay);
   border: 1px solid var(--rule-strong);
-  z-index: 2;
+  pointer-events: auto;
 }
 
-.basemap select {
+.basemap select,
+.terrainBar select {
   width: auto;
+  max-width: 200px;
+}
+
+.terrainBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-panel);
+  background: var(--sheet);
+  box-shadow: var(--shadow-overlay);
+  border: 1px solid var(--rule-strong);
+  pointer-events: auto;
+}
+
+.terrainField {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.exaggerationSlider {
+  width: 84px;
+  margin: 0;
+}
+
+.exaggerationValue {
+  min-width: 36px;
+  font-size: var(--step--1);
+  color: var(--ink);
+  text-align: right;
 }
 
 /* Under the basemap picker: in the top right corner it covered the picker on narrow globes. */
 .mockBadge {
-  position: absolute;
-  top: 60px;
-  left: 12px;
+  margin-left: auto;
   padding: var(--sp-1) var(--sp-3);
   border-radius: var(--radius-panel);
   background: var(--sheet);
@@ -41,7 +82,7 @@
   border: 1px solid var(--rule-strong);
   color: var(--ink-soft);
   font-size: var(--step--1);
-  z-index: 2;
+  pointer-events: auto;
 }
 
 /* Bottom-right column above the Cesium credits: tile warnings, then the loading badge. */
@@ -179,4 +220,10 @@
   height: 12px;
   border-radius: 2px;
   box-shadow: inset 0 0 0 1px var(--swatch-ring);
+}
+
+@media (max-width: 1000px) {
+  .topBar {
+    padding-right: 148px;
+  }
 }

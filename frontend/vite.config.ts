@@ -1,3 +1,4 @@
+import http from "node:http";
 import path from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
@@ -5,6 +6,7 @@ import { viteStaticCopy } from "vite-plugin-static-copy";
 
 const cesiumSource = path.resolve(__dirname, "node_modules/cesium/Build/Cesium");
 const cesiumBaseUrl = "/cesiumStatic";
+const proxyAgent = new http.Agent({ keepAlive: true, maxSockets: 64 });
 
 export default defineConfig({
   plugins: [
@@ -43,10 +45,12 @@ export default defineConfig({
       "/api": {
         target: "http://localhost:8000",
         changeOrigin: true,
+        agent: proxyAgent,
       },
       "/tiles": {
         target: "http://localhost:8000",
         changeOrigin: true,
+        agent: proxyAgent,
       },
     },
   },

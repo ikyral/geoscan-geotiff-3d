@@ -44,9 +44,12 @@ def _recover_pending_uploads(repo: LayerRepository, cog_pipeline: CogPipeline) -
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialize directories, SQLite WAL repository, tiler, COG pool, and startup scan."""
-    os.environ.setdefault("GDAL_CACHEMAX", "512")
-    os.environ.setdefault("GDAL_NUM_THREADS", "ALL_CPUS")
-    os.environ.setdefault("VSI_CACHE", "TRUE")
+    os.environ.setdefault("GDAL_CACHEMAX", "256")
+    os.environ.setdefault("GDAL_NUM_THREADS", "1")
+    os.environ.setdefault("VSI_CACHE", "FALSE")
+    os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+    os.environ.setdefault("GDAL_PAM_ENABLED", "NO")
+    os.environ.setdefault("CPL_LOG", "/dev/null")
     numexpr.set_num_threads(1)
 
     settings = get_settings()
@@ -58,6 +61,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     tiler = TileService(
         cache_size=settings.tile_cache_size,
         png_compress_level=settings.tile_png_compress_level,
+        max_open_datasets=settings.max_open_datasets,
+        max_workers=settings.tile_workers,
+        tile_cache_max_bytes=(
+            settings.tile_cache_max_mb * 1024 * 1024 if settings.tile_cache_size > 0 else 0
+        ),
+        raw_cache_max_bytes=(
+            settings.raw_cache_max_mb * 1024 * 1024 if settings.tile_cache_size > 0 else 0
+        ),
+        terrain_cache_max_bytes=(
+            settings.terrain_cache_max_mb * 1024 * 1024 if settings.tile_cache_size > 0 else 0
+        ),
     )
     cog_pipeline = CogPipeline(
         settings=settings,
@@ -95,6 +109,7 @@ def create_app() -> FastAPI:
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Terrain-Size", "X-Terrain-Has-Data", "ETag"],
     )
 
     app.include_router(health.router)

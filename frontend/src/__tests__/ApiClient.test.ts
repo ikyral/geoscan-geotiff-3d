@@ -154,6 +154,29 @@ describe("ApiClient offline handling", () => {
 
     await expect(promise).rejects.toMatchObject({ status: 0, message: "Загрузка отменена" });
   });
+
+  it("re-throws AbortError unchanged instead of classifying it as offline", async () => {
+    const abortErr = new DOMException("The operation was aborted.", "AbortError");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(abortErr));
+    const client = new ApiClient({ mockMode: false });
+
+    const error = await client.queryPoint("a", 1, 2).catch((e) => e);
+    expect(error).toBe(abortErr);
+    expect(isOfflineError(error)).toBe(false);
+  });
+
+  it("rejects non-JSON 200 XHR upload responses with a readable ApiError", async () => {
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    const client = new ApiClient({ mockMode: false });
+
+    const promise = client.uploadLayers([new File(["x"], "a.tif")]);
+    FakeXhr.last!.respond(200, "<!doctype html>");
+
+    await expect(promise).rejects.toMatchObject({
+      status: 200,
+      message: "Сервер вернул некорректный ответ",
+    });
+  });
 });
 
 describe("ApiClient failures", () => {

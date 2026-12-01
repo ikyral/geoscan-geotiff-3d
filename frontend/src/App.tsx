@@ -1,22 +1,32 @@
-import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { apiClient } from "./api/client";
 import styles from "./App.module.css";
 import ui from "./components/ui.module.css";
 import { ClassificationTree } from "./components/ClassificationTree";
 import { CrsPanel } from "./components/CrsPanel";
-import type { GlobeLayerState, GlobeOutline, GlobeTerrain } from "./components/GlobeViewer";
+import type { GlobeLayerState, GlobeOutline } from "./components/GlobeViewer";
 import { LayerCatalog } from "./components/LayerCatalog";
 import { DEFAULT_VIEW_STATE } from "./components/layerView";
 import { MetadataPanel } from "./components/MetadataPanel";
 import { StyleControls } from "./components/StyleControls";
-import { TerrainControls, type TerrainState } from "./components/TerrainControls";
 import { Toasts } from "./components/Toasts";
 import { UploadDropzone } from "./components/UploadDropzone";
 import { useLayerWorkspace } from "./hooks/useLayerWorkspace";
-import type { HealthResponse } from "./types/api";
+import type { HealthResponse, RenderParams } from "./types/api";
 import { colormapLookup } from "./utils/colormap";
 import { hasNoValidPixels } from "./utils/datum";
+import { GLOBAL_TERRAIN_ID } from "./utils/terrainHelpers";
 import { PENDING_STATUSES, formatPercent } from "./utils/format";
 import { applyTheme, initialTheme, type Theme } from "./utils/theme";
 
@@ -64,16 +74,20 @@ export function App() {
   const [mockMode, setMockMode] = useState<boolean>(apiClient.isMockMode);
   /** Only matters below 1000 px, where the inspector is a drawer over the globe. */
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const inspectorToggleRef = useRef<HTMLButtonElement | null>(null);
   const [theme, setTheme] = useState<Theme>(initialTheme);
 
   // The drawer covers the globe overlays on narrow screens: Esc gets them back at once.
   useEffect(() => {
     if (!inspectorOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setInspectorOpen(false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setInspectorOpen(false);
+        inspectorToggleRef.current?.focus();
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [inspectorOpen]);
 
   const toggleTheme = () => {
@@ -82,8 +96,6 @@ export function App() {
     setTheme(next);
   };
   const ws = useLayerWorkspace(mockMode);
-  /** The DEM shown as 3D relief: one at a time, the globe has a single surface. */
-  const [terrain, setTerrain] = useState<{ layerId: string; exaggeration: number } | null>(null);
 
   const colormaps = useMemo(() => ws.presets?.colormaps ?? [], [ws.presets]);
   const colormapStops = useMemo(() => colormapLookup(colormaps), [colormaps]);
@@ -111,33 +123,11 @@ export function App() {
         const empty = hasNoValidPixels(layer.bands_stats);
         if (!empty && summary.id !== ws.selectedId) return [];
         // A frame clamped to the ground would paint the side walls of the 3D relief.
-        if (summary.id === terrain?.layerId) return [];
+        if (summary.id === ws.terrainLayerId) return [];
         return [{ id: layer.id, bounds: layer.bounds_wgs84, empty }];
       }),
-    [ws.layers, ws.details, ws.selectedId, terrain?.layerId],
+    [ws.layers, ws.details, ws.selectedId, ws.terrainLayerId],
   );
-
-  const globeTerrain = useMemo<GlobeTerrain | null>(() => {
-    if (!terrain) return null;
-    const layer = ws.details[terrain.layerId];
-    const visible = ws.viewState[terrain.layerId]?.visible ?? false;
-    if (!layer?.bounds_wgs84 || layer.status !== "ready" || !visible) return null;
-    return {
-      layer,
-      exaggeration: terrain.exaggeration,
-      mock: ws.detailMock[terrain.layerId] === true,
-    };
-  }, [terrain, ws.details, ws.viewState, ws.detailMock]);
-
-  const changeTerrain = (layerId: string, next: TerrainState) => {
-    if (!next.active) {
-      setTerrain(null);
-      return;
-    }
-    // The relief is draped with the layer itself: make sure it is on.
-    if (!(ws.viewState[layerId]?.visible ?? false)) ws.toggleVisible(layerId, true);
-    setTerrain({ layerId, exaggeration: next.exaggeration });
-  };
 
   const handleToggleMock = (checked: boolean) => {
     apiClient.setMockMode(checked);
@@ -145,7 +135,60 @@ export function App() {
   };
 
   const selected = ws.selectedDetail;
+  const selectedId = selected?.id ?? null;
   const selectedParams = selected ? ws.renderParams[selected.id] : undefined;
+  const {
+    flyTo,
+    deleteLayer,
+    rescan,
+    retry,
+    handleUploaded,
+    setTerrainLayer,
+    updateRenderParams,
+    globalTerrain,
+  } = ws;
+
+  const handleFlyTo = useCallback(
+    (id: string) => {
+      void flyTo(id);
+    },
+    [flyTo],
+  );
+  const handleDelete = useCallback(
+    (id: string) => {
+      void deleteLayer(id);
+    },
+    [deleteLayer],
+  );
+  const handleRescan = useCallback(() => {
+    void rescan();
+  }, [rescan]);
+  const handleRetry = useCallback(() => {
+    void retry();
+  }, [retry]);
+  const handleSelectTerrain = useCallback(
+    (id: string | null) => {
+      setTerrainLayer(id);
+    },
+    [setTerrainLayer],
+  );
+  const handleStyleChange = useCallback(
+    (params: RenderParams) => {
+      if (selectedId) updateRenderParams(selectedId, params);
+    },
+    [selectedId, updateRenderParams],
+  );
+  const handleToggleTerrain = useCallback(
+    (active: boolean) => {
+      if (!selectedId) return;
+      setTerrainLayer(active ? selectedId : globalTerrain ? GLOBAL_TERRAIN_ID : null);
+    },
+    [selectedId, globalTerrain, setTerrainLayer],
+  );
+  const uploadNode = useMemo(
+    () => <UploadDropzone key={String(mockMode)} onUploaded={handleUploaded} />,
+    [mockMode, handleUploaded],
+  );
 
   return (
     <div className={styles.shell}>
@@ -172,7 +215,7 @@ export function App() {
             <span>{ws.error}</span>
             <span className={styles.bannerActions}>
               {(ws.offline || !ws.health) && (
-                <button type="button" className={ui.btn} onClick={() => void ws.retry()}>
+                <button type="button" className={ui.btn} onClick={handleRetry}>
                   Повторить
                 </button>
               )}
@@ -193,20 +236,21 @@ export function App() {
             layers={ws.layers}
             viewState={ws.viewState}
             selectedId={ws.selectedId}
+            terrainLayerId={ws.terrainLayerId}
             rescanning={ws.rescanning}
             loading={!ws.listLoaded}
             offline={ws.offline}
             deletingIds={ws.deletingIds}
             // A new key per API mode unmounts the dropzone, which aborts a running upload.
-            upload={<UploadDropzone key={String(mockMode)} onUploaded={ws.handleUploaded} />}
+            upload={uploadNode}
             onSelect={ws.selectLayer}
             onToggleVisible={ws.toggleVisible}
             onOpacityChange={ws.setOpacity}
             onMove={ws.moveLayer}
-            onFlyTo={(id) => void ws.flyTo(id)}
-            onDelete={(id) => void ws.deleteLayer(id)}
-            onRescan={() => void ws.rescan()}
-            onRetry={() => void ws.retry()}
+            onFlyTo={handleFlyTo}
+            onDelete={handleDelete}
+            onRescan={handleRescan}
+            onRetry={handleRetry}
           />
         </div>
 
@@ -239,13 +283,20 @@ export function App() {
               mockMode={mockMode}
               colormaps={colormapStops}
               outlines={outlines}
-              terrain={globeTerrain}
               theme={theme}
+              globalTerrain={ws.globalTerrain}
+              terrainLayerId={ws.terrainLayerId}
+              terrainLayer={ws.terrainLayer}
+              terrainCandidates={ws.terrainCandidates}
+              terrainExaggeration={ws.terrainExaggeration}
+              onSelectTerrain={handleSelectTerrain}
+              onTerrainExaggerationChange={ws.setTerrainExaggeration}
             />
           </Suspense>
         </GlobeErrorBoundary>
         <Toasts toasts={ws.toasts} onDismiss={ws.dismissToast} />
         <button
+          ref={inspectorToggleRef}
           type="button"
           className={`${ui.btn} ${styles.inspectorToggle}`}
           aria-expanded={inspectorOpen}
@@ -277,15 +328,6 @@ export function App() {
               </h2>
               <p className={styles.inspectorPath}>{selected.relative_path}</p>
             </header>
-            {selected.status === "ready" &&
-              selected.raster_kind === "dem_elevation" &&
-              !hasNoValidPixels(selected.bands_stats) && (
-                <TerrainControls
-                  active={globeTerrain?.layer.id === selected.id}
-                  exaggeration={terrain?.layerId === selected.id ? terrain.exaggeration : 3}
-                  onChange={(next) => changeTerrain(selected.id, next)}
-                />
-              )}
             {selected.status === "ready" && <ClassificationTree detail={selected} />}
             {selected.status === "ready" ? (
               <StyleControls
@@ -294,7 +336,11 @@ export function App() {
                 params={selectedParams}
                 colormaps={colormaps}
                 expressionPresets={ws.presets?.expressions ?? []}
-                onChange={(params) => ws.updateRenderParams(selected.id, params)}
+                onChange={handleStyleChange}
+                isTerrainActive={ws.terrainLayerId === selected.id}
+                terrainExaggeration={ws.terrainExaggeration}
+                onToggleTerrain={handleToggleTerrain}
+                onTerrainExaggerationChange={ws.setTerrainExaggeration}
               />
             ) : (
               <p className={styles.placeholder}>

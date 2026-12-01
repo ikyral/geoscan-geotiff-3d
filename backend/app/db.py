@@ -273,11 +273,12 @@ class LayerRepository:
         with self._write_lock:
             with self._connect() as conn:
                 cursor = conn.execute("DELETE FROM layers WHERE id = ?;", (layer_id,))
+                deleted = cursor.rowcount > 0
             with self._cache_lock:
                 self._records.pop(layer_id, None)
                 self._summaries.pop(layer_id, None)
                 self._created_at_keys.pop(layer_id, None)
-            return cursor.rowcount > 0
+            return deleted
 
     def count_ready(self) -> int:
         """Count layers currently in 'ready' status."""

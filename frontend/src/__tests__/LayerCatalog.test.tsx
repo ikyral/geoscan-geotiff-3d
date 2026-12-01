@@ -171,4 +171,29 @@ describe("LayerCatalog", () => {
 
     expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Поиск слоёв" }));
   });
+
+  it("disables reorder buttons when a search or tier filter is active", () => {
+    renderCatalog({ selectedId: layers[1].id });
+
+    const card = screen.getByTestId(`layer-card-${layers[1].id}`);
+    expect(within(card).getByRole("button", { name: /Поднять слой/ })).toBeEnabled();
+    expect(within(card).getByRole("button", { name: /Опустить слой/ })).toBeEnabled();
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Поиск слоёв" }), {
+      target: { value: "Luchanovo" },
+    });
+    expect(within(card).getByRole("button", { name: /Поднять слой/ })).toBeDisabled();
+    expect(within(card).getByRole("button", { name: /Опустить слой/ })).toBeDisabled();
+    expect(within(card).getByRole("button", { name: /Поднять слой/ })).toHaveAttribute(
+      "title",
+      "Сбросьте фильтр, чтобы менять порядок слоёв",
+    );
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Поиск слоёв" }), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Средние" }));
+    expect(within(card).getByRole("button", { name: /Поднять слой/ })).toBeDisabled();
+    expect(within(card).getByRole("button", { name: /Опустить слой/ })).toBeDisabled();
+  });
 });

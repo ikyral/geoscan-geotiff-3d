@@ -3,6 +3,7 @@
   grid-template-columns: 320px minmax(0, 1fr) 340px;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   background: var(--paper);
 }
 
@@ -244,7 +245,7 @@
   .viewport .inspectorToggle {
     display: inline-flex;
     position: absolute;
-    top: 52px;
+    top: 12px;
     right: 12px;
     z-index: 3;
     border-color: var(--field-border);

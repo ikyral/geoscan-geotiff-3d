@@ -13,6 +13,7 @@ from pyproj import Geod
 from rasterio.crs import CRS
 from rasterio.transform import from_origin
 
+from app.db import StoredLayerRecord
 from app.schemas import DatumShift
 from app.services.datum import (
     PULKOVO_1942_TOWGS84,
@@ -20,6 +21,7 @@ from app.services.datum import (
     resolve_datum,
 )
 from app.services.inspector import inspect_geotiff_header
+from app.services.tiler import TileService
 
 # The jury's "msk_Natalkinskaya": Transverse Mercator on Krassovsky without TOWGS84.
 MSK_WKT = (
@@ -180,3 +182,27 @@ async def test_point_query_reads_value_at_default_pulkovo_position(
     point = await api_client.get(f"/api/layers/{layer_id}/point", params={"lon": lon, "lat": lat})
     assert point.status_code == 200
     assert point.json()["band_values"]["b1"] == pytest.approx(812.5)
+
+
+def test_terrain_tile_follows_the_default_pulkovo_shift(tmp_path: Path) -> None:
+    """3D terrain must sit where the imagery sits: at the datum-shifted position."""
+    path = _write_custom_dem(tmp_path / "msk.tif", MSK_WKT)
+    detail = _inspect(path)
+    assert detail.datum_shift is not None and detail.datum_shift.source == "default"
+    record = StoredLayerRecord(
+        detail=detail,
+        source_path=path,
+        cog_path=None,
+        file_size_bytes=path.stat().st_size,
+        mtime_ns=1,
+    )
+    lon, lat = _center(detail.bounds_wgs84)  # type: ignore[arg-type]
+    z = 22  # the fixture is ~0.7 m tall: vertices must be denser than that
+    x = int((lon + 180.0) / (360.0 / (2 << z)))
+    y = int((90.0 - lat) / (180.0 / (1 << z)))
+
+    payload, has_data = TileService().render_terrain_tile(record=record, z=z, x=x, y=y)
+
+    assert has_data
+    heights = np.frombuffer(payload, dtype="<f4")
+    assert float(heights.max()) == pytest.approx(812.5)

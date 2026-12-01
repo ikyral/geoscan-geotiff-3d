@@ -15,6 +15,7 @@ import {
   parseRescale,
 } from "../utils/colormap";
 import { formatNumber, formatPercent } from "../utils/format";
+import { isTerrainCapable } from "../utils/terrainHelpers";
 import {
   buildQuickPresets,
   percentileRescale,
@@ -24,7 +25,7 @@ import {
 import styles from "./StyleControls.module.css";
 import ui from "./ui.module.css";
 
-const STYLE_DEBOUNCE_MS = 150;
+const STYLE_DEBOUNCE_MS = 280;
 
 interface StyleControlsProps {
   detail: LayerDetail;
@@ -33,6 +34,10 @@ interface StyleControlsProps {
   expressionPresets: ExpressionPreset[];
   onChange: (params: RenderParams) => void;
   debounceMs?: number;
+  isTerrainActive?: boolean;
+  terrainExaggeration?: number;
+  onToggleTerrain?: (active: boolean) => void;
+  onTerrainExaggerationChange?: (value: number) => void;
 }
 
 type Patch = (patch: Partial<RenderParams>) => void;
@@ -61,6 +66,10 @@ export function StyleControls({
   expressionPresets,
   onChange,
   debounceMs = STYLE_DEBOUNCE_MS,
+  isTerrainActive = false,
+  terrainExaggeration = 1,
+  onToggleTerrain,
+  onTerrainExaggerationChange,
 }: StyleControlsProps) {
   const [draft, setDraft] = useState<RenderParams>(params);
   // Parameters changed from outside (reset by the workspace) replace the draft;
@@ -70,6 +79,7 @@ export function StyleControls({
     setSeenParams(params);
     setDraft(params);
   }
+  const [resetSeq, setResetSeq] = useState(0);
   const onChangeRef = useRef(onChange);
   const pendingRef = useRef<RenderParams | null>(null);
 
@@ -107,7 +117,10 @@ export function StyleControls({
         <button
           type="button"
           className={ui.btn}
-          onClick={() => setDraft(detail.default_render_params)}
+          onClick={() => {
+            setDraft(detail.default_render_params);
+            setResetSeq((s) => s + 1);
+          }}
         >
           Сбросить
         </button>
@@ -118,13 +131,24 @@ export function StyleControls({
       )}
       {(detail.raster_kind === "dem_elevation" ||
         detail.raster_kind === "single_band_continuous") && (
-        <ContinuousControls detail={detail} draft={draft} update={update} colormaps={colormaps} />
+        <ContinuousControls
+          detail={detail}
+          draft={draft}
+          update={update}
+          resetSeq={resetSeq}
+          colormaps={colormaps}
+          isTerrainActive={isTerrainActive}
+          terrainExaggeration={terrainExaggeration}
+          onToggleTerrain={onToggleTerrain}
+          onTerrainExaggerationChange={onTerrainExaggerationChange}
+        />
       )}
       {detail.raster_kind === "multispectral" && (
         <MultispectralControls
           detail={detail}
           draft={draft}
           update={update}
+          resetSeq={resetSeq}
           colormaps={colormaps}
           expressionPresets={expressionPresets}
         />
@@ -160,6 +184,7 @@ function BandTriple({
   onChange: (bidx: number[]) => void;
 }) {
   const bands = detail.data_bands.length > 0 ? detail.data_bands : [1, 2, 3];
+  const fallback = bands[0] ?? 1;
   return (
     <div className={styles.bandGrid}>
       {CHANNELS.map(([channel, name], slot) => (
@@ -171,9 +196,9 @@ function BandTriple({
           <select
             className={ui.select}
             aria-label={`${name} цвет на экране`}
-            value={value[slot] ?? bands[0]}
+            value={value[slot] ?? fallback}
             onChange={(e) => {
-              const next = [...value];
+              const next = [value[0] ?? fallback, value[1] ?? fallback, value[2] ?? fallback];
               next[slot] = Number(e.target.value);
               onChange(next);
             }}
@@ -240,13 +265,27 @@ function ContinuousControls({
   detail,
   draft,
   update,
+  resetSeq,
   colormaps,
-}: KindProps & { colormaps: ColormapPreset[] }) {
+  isTerrainActive = false,
+  terrainExaggeration = 1,
+  onToggleTerrain,
+  onTerrainExaggerationChange,
+}: KindProps & {
+  resetSeq: number;
+  colormaps: ColormapPreset[];
+  isTerrainActive?: boolean;
+  terrainExaggeration?: number;
+  onToggleTerrain?: (active: boolean) => void;
+  onTerrainExaggerationChange?: (value: number) => void;
+}) {
   const band = draft.bidx?.[0] ?? detail.data_bands[0] ?? 1;
   const stat = detail.bands_stats.find((s) => s.band_index === band) ?? detail.bands_stats[0];
   const range = parseRescale(draft.rescale)[0] ?? (stat ? [stat.min, stat.max] : [0, 1]);
   const isDem = detail.raster_kind === "dem_elevation";
-  const unit = isDem ? "м" : undefined;
+  const isElevation = isDem || detail.sub_kind === "elevation";
+  const terrainReady = isTerrainCapable(detail);
+  const unit = isElevation ? "м" : undefined;
   // No colormap in params means the tiler renders grayscale, so nothing is shown as selected.
   const stops = colormaps.find((c) => c.id === draft.colormap)?.stops;
 
@@ -282,6 +321,7 @@ function ContinuousControls({
         unit={unit}
         autoLabel="Авто"
         autoRange={stat ? stretchRange(stat) : null}
+        resetSeq={resetSeq}
         onChange={(next) => update({ rescale: formatRescale([next]) })}
       />
 
@@ -290,7 +330,7 @@ function ContinuousControls({
         min={range[0]}
         max={range[1]}
         unit={unit}
-        title={isDem ? "Высота, м" : (stat?.description ?? "Значение")}
+        title={isElevation ? "Высота, м" : (stat?.description ?? "Значение")}
       />
 
       {isDem && (
@@ -336,6 +376,38 @@ function ContinuousControls({
           />
         </>
       )}
+
+      {isElevation && onToggleTerrain && (
+        <>
+          <p className={ui.subTitle}>3D-поверхность рельефа</p>
+          <label className={ui.checkbox}>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={isTerrainActive}
+              disabled={!terrainReady}
+              onChange={(e) => onToggleTerrain(e.target.checked)}
+            />
+            Поднять как 3D-рельеф
+          </label>
+          {!terrainReady && <p className={ui.hint}>Нет геопривязки WGS84 для 3D-рельефа</p>}
+          {isTerrainActive && onTerrainExaggerationChange && (
+            <Slider
+              label="Масштаб высот 3D"
+              min={1}
+              max={10}
+              step={0.5}
+              unit="×"
+              value={terrainExaggeration}
+              onChange={onTerrainExaggerationChange}
+            />
+          )}
+          <p className={ui.hint}>
+            Уточняет глобальный 3D-рельеф высокоточным DEM в границах этого слоя; ортофото и слои
+            сверху лягут на его поверхность.
+          </p>
+        </>
+      )}
     </>
   );
 }
@@ -344,9 +416,14 @@ function MultispectralControls({
   detail,
   draft,
   update,
+  resetSeq,
   colormaps,
   expressionPresets,
-}: KindProps & { colormaps: ColormapPreset[]; expressionPresets: ExpressionPreset[] }) {
+}: KindProps & {
+  resetSeq: number;
+  colormaps: ColormapPreset[];
+  expressionPresets: ExpressionPreset[];
+}) {
   const presets = useMemo(
     () => buildQuickPresets(detail, expressionPresets),
     [detail, expressionPresets],
@@ -363,18 +440,25 @@ function MultispectralControls({
   const indexRange = parseRescale(draft.rescale)[0];
 
   // Follow external changes (presets, reset) without clobbering in-progress typing.
+  const lastExprResetRef = useRef(resetSeq);
   useEffect(() => {
+    const forced = lastExprResetRef.current !== resetSeq;
+    lastExprResetRef.current = resetSeq;
     setExpressionText((prev) =>
-      prev.trim() === (draft.expression ?? "") ? prev : (draft.expression ?? ""),
+      !forced && prev.trim() === (draft.expression ?? "") ? prev : (draft.expression ?? ""),
     );
-  }, [draft.expression]);
+  }, [draft.expression, resetSeq]);
 
+  const lastRescaleResetRef = useRef(resetSeq);
   useEffect(() => {
+    const forced = lastRescaleResetRef.current !== resetSeq;
+    lastRescaleResetRef.current = resetSeq;
     setRescaleText((prev) => {
+      if (forced) return draft.rescale ?? "";
       const parsed = checkRescaleInput(prev, [1, 3]);
       return parsed.ok && parsed.rescale === draft.rescale ? prev : (draft.rescale ?? "");
     });
-  }, [draft.rescale]);
+  }, [draft.rescale, resetSeq]);
 
   const switchMode = (next: "rgb" | "expression") => {
     if (next === mode) return;
@@ -589,23 +673,36 @@ function RangeEditor({
   unit,
   autoLabel,
   autoRange,
+  resetSeq,
   onChange,
 }: {
   range: [number, number];
   unit?: string;
   autoLabel: string;
   autoRange: [number, number] | null;
+  resetSeq: number;
   onChange: (range: [number, number]) => void;
 }) {
   const [lo, hi] = range;
   const [text, setText] = useState<[string, string]>([shortNumber(lo), shortNumber(hi)]);
+  const [autoSeq, setAutoSeq] = useState(0);
+  const syncSeq = resetSeq + autoSeq;
+  const lastSyncRef = useRef(syncSeq);
 
   // Follow external range changes (auto p2–p98, reset) without clobbering in-progress typing.
   useEffect(() => {
+    const forced = lastSyncRef.current !== syncSeq;
+    lastSyncRef.current = syncSeq;
     setText((prev) =>
-      Number(prev[0]) === lo && Number(prev[1]) === hi ? prev : [shortNumber(lo), shortNumber(hi)],
+      !forced &&
+      prev[0].trim() !== "" &&
+      prev[1].trim() !== "" &&
+      Number(prev[0]) === lo &&
+      Number(prev[1]) === hi
+        ? prev
+        : [shortNumber(lo), shortNumber(hi)],
     );
-  }, [lo, hi]);
+  }, [lo, hi, syncSeq]);
 
   const error = rangeError(Number.parseFloat(text[0]), Number.parseFloat(text[1]));
 
@@ -646,7 +743,11 @@ function RangeEditor({
           type="button"
           className={ui.btn}
           disabled={!autoRange}
-          onClick={() => autoRange && onChange(autoRange)}
+          onClick={() => {
+            if (!autoRange) return;
+            setAutoSeq((s) => s + 1);
+            onChange(autoRange);
+          }}
         >
           {autoLabel}
         </button>
