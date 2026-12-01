@@ -356,7 +356,7 @@ describe("DemTerrainProvider", () => {
 });
 
 describe("useLayerWorkspace terrain state", () => {
-  it("manages terrain candidates, exaggeration clamping, oblique flyTo, delete reset and mockMode switch", async () => {
+  it("manages terrain candidates, oblique flyTo, delete reset and mockMode switch", async () => {
     const dem = getDemLayer();
     const uploadedDem: LayerDetail = {
       ...dem,
@@ -384,17 +384,7 @@ describe("useLayerWorkspace terrain state", () => {
     await waitFor(() => expect(result.current.layers).toHaveLength(2));
     expect(result.current.terrainLayerId).toBeNull();
     expect(result.current.terrainLayer).toBeNull();
-    expect(result.current.terrainExaggeration).toBe(1);
     expect(result.current.terrainCandidates.map((c) => c.id)).toEqual(["uploaded-dem"]);
-
-    act(() => result.current.setTerrainExaggeration(25));
-    expect(result.current.terrainExaggeration).toBe(10);
-    act(() => result.current.setTerrainExaggeration(-3));
-    expect(result.current.terrainExaggeration).toBe(1);
-    act(() => result.current.setTerrainExaggeration(Number.NaN));
-    expect(result.current.terrainExaggeration).toBe(1);
-    act(() => result.current.setTerrainExaggeration(3.5));
-    expect(result.current.terrainExaggeration).toBe(3.5);
 
     act(() => result.current.setTerrainLayer("uploaded-dem"));
     await waitFor(() => expect(result.current.terrainLayer?.id).toBe("uploaded-dem"));
@@ -411,14 +401,12 @@ describe("useLayerWorkspace terrain state", () => {
     apiClient.setMockMode(true);
     rerender({ mock: true });
     await waitFor(() => expect(result.current.terrainCandidates.length).toBeGreaterThan(0));
-    act(() => result.current.setTerrainExaggeration(4));
     act(() => result.current.setTerrainLayer("mock-dem-luchanovo", { flyTo: false }));
     await waitFor(() => expect(result.current.terrainLayerId).toBe("mock-dem-luchanovo"));
 
     apiClient.setMockMode(false);
     rerender({ mock: false });
     await waitFor(() => expect(result.current.terrainLayerId).toBeNull());
-    expect(result.current.terrainExaggeration).toBe(1);
     expect(result.current.globalTerrain).toBe(false);
   });
 
@@ -1164,10 +1152,9 @@ describe("blendLocalDemOntoBase & hybrid DemTerrainProvider", () => {
 });
 
 describe("StyleControls & LayerCatalog 3D terrain UI", () => {
-  it("renders 3D terrain switch and exaggeration slider for dem_elevation", () => {
+  it("renders 3D terrain switch for dem_elevation and no 3D height scale slider", () => {
     const dem = getDemLayer();
     const onToggleTerrain = vi.fn();
-    const onTerrainExaggerationChange = vi.fn();
 
     const { rerender } = render(
       <StyleControls
@@ -1177,9 +1164,7 @@ describe("StyleControls & LayerCatalog 3D terrain UI", () => {
         expressionPresets={MOCK_PRESETS.expressions}
         onChange={vi.fn()}
         isTerrainActive={false}
-        terrainExaggeration={2}
         onToggleTerrain={onToggleTerrain}
-        onTerrainExaggerationChange={onTerrainExaggerationChange}
       />,
     );
 
@@ -1200,16 +1185,13 @@ describe("StyleControls & LayerCatalog 3D terrain UI", () => {
         expressionPresets={MOCK_PRESETS.expressions}
         onChange={vi.fn()}
         isTerrainActive={true}
-        terrainExaggeration={2}
         onToggleTerrain={onToggleTerrain}
-        onTerrainExaggerationChange={onTerrainExaggerationChange}
       />,
     );
 
-    const exSlider = screen.getByRole("slider", { name: /Масштаб высот 3D/ });
-    expect(exSlider).toHaveValue("2");
-    fireEvent.change(exSlider, { target: { value: "4.5" } });
-    expect(onTerrainExaggerationChange).toHaveBeenCalledWith(4.5);
+    expect(screen.getByRole("switch", { name: "Поднять как 3D-рельеф" })).toBeChecked();
+    expect(screen.queryByRole("slider", { name: /Масштаб высот 3D/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("slider", { name: /Усиление рельефа/ })).toBeInTheDocument();
   });
 
   it("shows a 3D badge only on the active terrain layer in LayerCatalog", () => {

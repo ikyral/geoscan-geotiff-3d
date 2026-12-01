@@ -87,7 +87,6 @@ export interface GlobeOutline {
 /** A DEM shown as the globe surface. */
 export interface GlobeTerrain {
   layer: LayerDetail;
-  exaggeration: number;
   /** Demo data: heights are drawn in the browser instead of fetched. */
   mock: boolean;
 }
@@ -106,9 +105,7 @@ interface GlobeViewerProps {
   terrainLayerId?: string | null;
   terrainLayer?: LayerDetail | null;
   terrainCandidates?: LayerSummary[];
-  terrainExaggeration?: number;
   onSelectTerrain?: (id: string | null) => void;
-  onTerrainExaggerationChange?: (value: number) => void;
 }
 
 type BasemapId = "esri-satellite" | "osm" | "topo" | "osm-dim";
@@ -281,9 +278,7 @@ export const GlobeViewer = memo(function GlobeViewer({
   terrainLayerId,
   terrainLayer = null,
   terrainCandidates = [],
-  terrainExaggeration = 1,
   onSelectTerrain,
-  onTerrainExaggerationChange,
 }: GlobeViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<Viewer | null>(null);
@@ -293,7 +288,6 @@ export const GlobeViewer = memo(function GlobeViewer({
   const colormapsRef = useRef(colormaps);
   const globalTerrainRef = useRef(globalTerrain);
   const terrainLayerRef = useRef(terrainLayer);
-  const terrainExaggerationRef = useRef(terrainExaggeration);
   const apiBaseUrlRef = useRef(apiBaseUrl);
   const mockModeRef = useRef(mockMode);
   const terrainCandidatesRef = useRef(terrainCandidates);
@@ -345,7 +339,6 @@ export const GlobeViewer = memo(function GlobeViewer({
     colormapsRef.current = colormaps;
     globalTerrainRef.current = globalTerrain;
     terrainLayerRef.current = terrainLayer;
-    terrainExaggerationRef.current = terrainExaggeration;
     apiBaseUrlRef.current = apiBaseUrl;
     mockModeRef.current = mockMode;
     terrainCandidatesRef.current = terrainCandidates;
@@ -364,7 +357,6 @@ export const GlobeViewer = memo(function GlobeViewer({
   const ensureTerrainClearance = useCallback(() => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
-    const exaggeration = terrainExaggerationRef.current;
     const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const guard = activeFlyGuardRef.current;
 
@@ -375,14 +367,14 @@ export const GlobeViewer = memo(function GlobeViewer({
         Number.isFinite(actualGroundH) &&
         Math.abs(actualGroundH) > 1
       ) {
-        const targetSurfaceH = actualGroundH * exaggeration;
+        const targetSurfaceH = actualGroundH;
         const camCarto = viewer.camera.positionCartographic;
         const camGroundH = viewer.scene.globe.getHeight(camCarto);
         const camTooClose =
           camGroundH !== undefined &&
           Number.isFinite(camGroundH) &&
           Math.abs(camGroundH) > 1 &&
-          camCarto.height < camGroundH * exaggeration + guard.minClearanceM * 0.6;
+          camCarto.height < camGroundH + guard.minClearanceM * 0.6;
 
         if (targetSurfaceH > guard.appliedSurfaceHeight + 80 || camTooClose) {
           guard.active = false;
@@ -408,13 +400,12 @@ export const GlobeViewer = memo(function GlobeViewer({
       const camGroundH = viewer.scene.globe.getHeight(camCarto);
       if (camGroundH !== undefined && Number.isFinite(camGroundH) && Math.abs(camGroundH) > 1) {
         terrainLiftPendingRef.current = false;
-        const scaledGround = camGroundH * exaggeration;
-        if (camCarto.height < scaledGround + 300) {
+        if (camCarto.height < camGroundH + 300) {
           viewer.camera.flyTo({
             destination: Cartesian3.fromRadians(
               camCarto.longitude,
               camCarto.latitude,
-              scaledGround + 600,
+              camGroundH + 600,
               viewer.scene.globe.ellipsoid,
             ),
             orientation: {
@@ -1110,14 +1101,6 @@ export const GlobeViewer = memo(function GlobeViewer({
 
   useEffect(() => {
     const viewer = viewerRef.current;
-    if (!viewer || viewer.isDestroyed()) return;
-    viewer.scene.verticalExaggeration = globalTerrain || terrainLayer ? terrainExaggeration : 1.0;
-    viewer.scene.verticalExaggerationRelativeHeight = 0.0;
-    viewer.scene.requestRender();
-  }, [globalTerrain, terrainLayer, terrainExaggeration]);
-
-  useEffect(() => {
-    const viewer = viewerRef.current;
     const bounds = flyTarget?.layer.bounds_wgs84;
     if (!viewer || viewer.isDestroyed() || !bounds) return;
     const flySeq = ++flySeqRef.current;
@@ -1129,7 +1112,6 @@ export const GlobeViewer = memo(function GlobeViewer({
     const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     const duration = reduceMotion ? 0 : 1.2;
     const activeTerrain = terrainLayerRef.current;
-    const exaggeration = terrainExaggerationRef.current;
     const isGlobalActive = globalTerrainRef.current;
     const overlapsActiveTerrain = Boolean(
       activeTerrain &&
@@ -1147,18 +1129,18 @@ export const GlobeViewer = memo(function GlobeViewer({
       void (async () => {
         let surfaceHeight = 0;
         if (activeTerrain && overlapsActiveTerrain && hasValidElevationData(activeTerrain)) {
-          surfaceHeight = computeDemElevationStats(activeTerrain).mean * exaggeration;
+          surfaceHeight = computeDemElevationStats(activeTerrain).mean;
         } else if (
           !activeTerrain &&
           flyTarget.oblique &&
           isTerrainCapable(flyTarget.layer) &&
           hasValidElevationData(flyTarget.layer)
         ) {
-          surfaceHeight = computeDemElevationStats(flyTarget.layer).mean * exaggeration;
+          surfaceHeight = computeDemElevationStats(flyTarget.layer).mean;
         } else if (isGlobalActive) {
           const globeHeight = viewer.scene.globe.getHeight(centerCarto);
           if (globeHeight !== undefined && Number.isFinite(globeHeight)) {
-            surfaceHeight = globeHeight * exaggeration;
+            surfaceHeight = globeHeight;
           } else if (terrainProviderRef.current) {
             let timeoutId: number | undefined;
             const sampled = await Promise.race([
@@ -1173,7 +1155,7 @@ export const GlobeViewer = memo(function GlobeViewer({
             if (timeoutId !== undefined) window.clearTimeout(timeoutId);
             if (flySeq !== flySeqRef.current || viewer.isDestroyed()) return;
             if (typeof sampled === "number" && Number.isFinite(sampled)) {
-              surfaceHeight = sampled * exaggeration;
+              surfaceHeight = sampled;
             }
           }
         }
@@ -1257,7 +1239,7 @@ export const GlobeViewer = memo(function GlobeViewer({
         const rect = Rectangle.fromDegrees(west, south, east, north);
         const elev =
           terrainLayer?.id === fallbackLayer.id && hasValidElevationData(fallbackLayer)
-            ? computeDemElevationStats(fallbackLayer).mean * terrainExaggeration
+            ? computeDemElevationStats(fallbackLayer).mean
             : 0;
         const sphere = BoundingSphere.fromRectangle3D(rect, viewer.scene.globe.ellipsoid, elev);
         targetCenter = sphere.center;
@@ -1278,7 +1260,7 @@ export const GlobeViewer = memo(function GlobeViewer({
     });
     setIsOblique(nextOblique);
     viewer.scene.requestRender();
-  }, [isOblique, terrainLayer, terrainExaggeration]);
+  }, [isOblique, terrainLayer]);
 
   const isTerrainEnabled = globalTerrain || Boolean(terrainLayer);
   const showTerrainBar = Boolean(
@@ -1338,23 +1320,6 @@ export const GlobeViewer = memo(function GlobeViewer({
             </label>
             {isTerrainEnabled && (
               <>
-                <label className={styles.terrainField}>
-                  <span className={ui.hint}>Высоты</span>
-                  <input
-                    type="range"
-                    className={styles.exaggerationSlider}
-                    aria-label="Масштаб высот 3D"
-                    aria-valuetext={`${formatNumber(terrainExaggeration, 1)}×`}
-                    min={1}
-                    max={10}
-                    step={0.5}
-                    value={terrainExaggeration}
-                    onChange={(e) => onTerrainExaggerationChange?.(Number(e.target.value))}
-                  />
-                  <span className={`${styles.exaggerationValue} tabular`}>
-                    {formatNumber(terrainExaggeration, 1)}×
-                  </span>
-                </label>
                 <button
                   type="button"
                   className={ui.btn}

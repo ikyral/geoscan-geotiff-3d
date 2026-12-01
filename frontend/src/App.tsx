@@ -290,9 +290,7 @@ export function App() {
               terrainLayerId={ws.terrainLayerId}
               terrainLayer={ws.terrainLayer}
               terrainCandidates={ws.terrainCandidates}
-              terrainExaggeration={ws.terrainExaggeration}
               onSelectTerrain={handleSelectTerrain}
-              onTerrainExaggerationChange={ws.setTerrainExaggeration}
             />
           </Suspense>
         </GlobeErrorBoundary>
@@ -339,9 +337,7 @@ export function App() {
                 expressionPresets={ws.presets?.expressions ?? []}
                 onChange={handleStyleChange}
                 isTerrainActive={ws.terrainLayerId === selected.id}
-                terrainExaggeration={ws.terrainExaggeration}
                 onToggleTerrain={handleToggleTerrain}
-                onTerrainExaggerationChange={ws.setTerrainExaggeration}
               />
             ) : (
               <p className={styles.placeholder}>

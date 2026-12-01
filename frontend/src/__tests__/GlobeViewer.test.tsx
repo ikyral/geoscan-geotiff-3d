@@ -492,6 +492,19 @@ describe("GlobeViewer 3D terrain warning", () => {
   });
 });
 
+describe("GlobeViewer terrain without vertical exaggeration", () => {
+  it("leaves scene.verticalExaggeration untouched and renders no height scale slider", () => {
+    const props = { flyTarget: null, mockMode: false, colormaps: {} };
+    render(<GlobeViewer layers={[]} {...props} terrainLayerId={dem.id} terrainLayer={dem} />);
+
+    expect(
+      (viewer().scene as unknown as { verticalExaggeration?: number }).verticalExaggeration,
+    ).toBeUndefined();
+    expect(screen.queryByRole("slider", { name: /Масштаб высот 3D/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "3D-ракурс" })).toBeInTheDocument();
+  });
+});
+
 describe("GlobeViewer items of the first audit without a test", () => {
   it("M5: shows the tile badge while the queue is not empty", () => {
     renderGlobe([layerState(rgb)]);

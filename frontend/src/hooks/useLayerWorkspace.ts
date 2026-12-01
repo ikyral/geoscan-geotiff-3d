@@ -74,7 +74,6 @@ export function useLayerWorkspace(mockMode: boolean) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [globalTerrain, setGlobalTerrain] = useState<boolean>(false);
   const [terrainLayerId, setTerrainLayerId] = useState<string | null>(null);
-  const [terrainExaggeration, setTerrainExaggerationState] = useState<number>(1);
   const [error, setError] = useState<string | null>(null);
   /** False until the first list arrives after a start or an API mode switch. */
   const [listLoaded, setListLoaded] = useState(false);
@@ -342,7 +341,6 @@ export function useLayerWorkspace(mockMode: boolean) {
     setGlobalTerrain(false);
     terrainLayerIdRef.current = null;
     setTerrainLayerId(null);
-    setTerrainExaggerationState(1);
     setFlyTarget(null);
     setToasts([]);
     setOffline(false);
@@ -685,11 +683,6 @@ export function useLayerWorkspace(mockMode: boolean) {
     [ensureDetail, patchView, pushToast, requestFlyTo],
   );
 
-  const setTerrainExaggeration = useCallback((value: number) => {
-    if (!Number.isFinite(value)) return;
-    setTerrainExaggerationState(Math.min(10, Math.max(1, value)));
-  }, []);
-
   const orderedSummaries = useMemo(
     () => order.map((id) => summaries[id]).filter((l): l is LayerSummary => Boolean(l)),
     [order, summaries],
@@ -720,7 +713,6 @@ export function useLayerWorkspace(mockMode: boolean) {
     terrainLayerId,
     terrainLayer,
     terrainCandidates,
-    terrainExaggeration,
     flyTarget,
     toasts,
     error,
@@ -741,6 +733,5 @@ export function useLayerWorkspace(mockMode: boolean) {
     handleUploaded,
     updateRenderParams,
     setTerrainLayer,
-    setTerrainExaggeration,
   };
 }

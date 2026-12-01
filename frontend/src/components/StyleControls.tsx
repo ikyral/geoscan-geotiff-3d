@@ -35,9 +35,7 @@ interface StyleControlsProps {
   onChange: (params: RenderParams) => void;
   debounceMs?: number;
   isTerrainActive?: boolean;
-  terrainExaggeration?: number;
   onToggleTerrain?: (active: boolean) => void;
-  onTerrainExaggerationChange?: (value: number) => void;
 }
 
 type Patch = (patch: Partial<RenderParams>) => void;
@@ -67,9 +65,7 @@ export function StyleControls({
   onChange,
   debounceMs = STYLE_DEBOUNCE_MS,
   isTerrainActive = false,
-  terrainExaggeration = 1,
   onToggleTerrain,
-  onTerrainExaggerationChange,
 }: StyleControlsProps) {
   const [draft, setDraft] = useState<RenderParams>(params);
   // Parameters changed from outside (reset by the workspace) replace the draft;
@@ -138,9 +134,7 @@ export function StyleControls({
           resetSeq={resetSeq}
           colormaps={colormaps}
           isTerrainActive={isTerrainActive}
-          terrainExaggeration={terrainExaggeration}
           onToggleTerrain={onToggleTerrain}
-          onTerrainExaggerationChange={onTerrainExaggerationChange}
         />
       )}
       {detail.raster_kind === "multispectral" && (
@@ -268,16 +262,12 @@ function ContinuousControls({
   resetSeq,
   colormaps,
   isTerrainActive = false,
-  terrainExaggeration = 1,
   onToggleTerrain,
-  onTerrainExaggerationChange,
 }: KindProps & {
   resetSeq: number;
   colormaps: ColormapPreset[];
   isTerrainActive?: boolean;
-  terrainExaggeration?: number;
   onToggleTerrain?: (active: boolean) => void;
-  onTerrainExaggerationChange?: (value: number) => void;
 }) {
   const band = draft.bidx?.[0] ?? detail.data_bands[0] ?? 1;
   const stat = detail.bands_stats.find((s) => s.band_index === band) ?? detail.bands_stats[0];
@@ -391,17 +381,6 @@ function ContinuousControls({
             Поднять как 3D-рельеф
           </label>
           {!terrainReady && <p className={ui.hint}>Нет геопривязки WGS84 для 3D-рельефа</p>}
-          {isTerrainActive && onTerrainExaggerationChange && (
-            <Slider
-              label="Масштаб высот 3D"
-              min={1}
-              max={10}
-              step={0.5}
-              unit="×"
-              value={terrainExaggeration}
-              onChange={onTerrainExaggerationChange}
-            />
-          )}
           <p className={ui.hint}>
             Уточняет глобальный 3D-рельеф высокоточным DEM в границах этого слоя; ортофото и слои
             сверху лягут на его поверхность.

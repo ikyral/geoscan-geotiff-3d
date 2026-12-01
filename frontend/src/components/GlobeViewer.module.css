@@ -43,7 +43,7 @@
 
 .terrainBar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--sp-3);
   padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
@@ -58,18 +58,6 @@
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
-}
-
-.exaggerationSlider {
-  width: 84px;
-  margin: 0;
-}
-
-.exaggerationValue {
-  min-width: 36px;
-  font-size: var(--step--1);
-  color: var(--ink);
-  text-align: right;
 }
 
 /* Under the basemap picker: in the top right corner it covered the picker on narrow globes. */
