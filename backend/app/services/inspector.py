@@ -51,6 +51,27 @@ def _validate_wgs84_bounds(west: float, south: float, east: float, north: float)
     return [clamped_w, clamped_s, clamped_e, clamped_n]
 
 
+def _check_not_truncated(src: rasterio.io.DatasetReader, file_size: int) -> None:
+    """Reject a TIFF whose last full-resolution block lies past the end of the file.
+
+    A cut COG keeps its header and overviews (they come first), so it opens and samples
+    fine while every full-resolution tile read fails later. GDAL writes blocks in order,
+    so the bottom-right block of each band is the last one in the file.
+    """
+    if src.driver != "GTiff":
+        return
+    block_h, block_w = src.block_shapes[0]
+    last_x = math.ceil(src.width / block_w) - 1
+    last_y = math.ceil(src.height / block_h) - 1
+    for bidx in range(1, int(src.count) + 1):
+        offset = src.get_tag_item(f"BLOCK_OFFSET_{last_x}_{last_y}", "TIFF", bidx=bidx)
+        size = src.get_tag_item(f"BLOCK_SIZE_{last_x}_{last_y}", "TIFF", bidx=bidx)
+        if not offset or not size:
+            continue  # sparse block or a layout GDAL does not report
+        if int(offset) + int(size) > file_size:
+            raise ValueError("GeoTIFF file is truncated: pixel data ends past the end of the file.")
+
+
 def _compute_zoom_range(
     bounds_wgs84: list[float] | None, width: int, height: int
 ) -> tuple[int, int]:
@@ -421,6 +442,7 @@ def inspect_geotiff_header(
             raise ValueError(
                 f"Raster dimensions {width}x{height} exceed MAX_RASTER_PIXELS ({max_pixels})."
             )
+        _check_not_truncated(src, file_size)
 
         dtype = str(src.dtypes[0])
         colorinterp = list(src.colorinterp)
