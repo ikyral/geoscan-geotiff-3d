@@ -69,13 +69,6 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${fixed(ms / 1000, 2)} с`;
 }
 
-/** `44,77012° с. ш., 17,18012° в. д.`: hemisphere letters instead of signs, 5 digits ≈ 1 m. */
-export function formatCoordinates(lat: number, lon: number): string {
-  const part = (value: number, positive: string, negative: string) =>
-    `${fixed(Math.abs(value), 5)}° ${value >= 0 ? positive : negative}`;
-  return `${part(lat, "с. ш.", "ю. ш.")}, ${part(lon, "в. д.", "з. д.")}`;
-}
-
 /** Whole percent with a no-break space, as Russian typography wants: `75 %`. */
 export function formatPercent(value: number, digits = 0): string {
   return `${fixed(value, digits)}\u00a0%`;

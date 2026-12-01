@@ -174,12 +174,3 @@ export interface RescanResponse {
   already_indexed: number;
   queued_for_cog: number;
 }
-
-export interface PointQueryResponse {
-  layer_id: string;
-  lon: number;
-  lat: number;
-  band_values: Record<string, number | null>;
-  expression_value: number | null;
-  category_label: string | null;
-}

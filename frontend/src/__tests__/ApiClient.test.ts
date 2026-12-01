@@ -6,7 +6,6 @@ import {
   OFFLINE_MESSAGE,
   REQUEST_TIMEOUT_MS,
   describeError,
-  isAbortError,
   isOfflineError,
 } from "../api/client";
 
@@ -82,7 +81,7 @@ describe("ApiClient real mode", () => {
     await expect(promise).rejects.toMatchObject({ status: 400, message: "Not a TIFF file" });
   });
 
-  it("raises ApiError for failed JSON requests and builds the point query URL", async () => {
+  it("raises ApiError for failed JSON requests", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(
@@ -91,26 +90,11 @@ describe("ApiClient real mode", () => {
     vi.stubGlobal("fetch", fetchMock);
     const client = new ApiClient({ mockMode: false });
 
-    const error = await client.queryPoint("id 1", 30.5, 59.9, "(b2-b1)").catch((e) => e);
+    const error = await client.getLayerDetail("id 1").catch((e) => e);
 
     expect(error).toBeInstanceOf(ApiError);
     expect(error.status).toBe(404);
     expect(error.message).toBe("Layer not found.");
-    const url = String(fetchMock.mock.calls[0][0]);
-    expect(url).toContain("/api/layers/id%201/point?");
-    expect(url).toContain("lon=30.5");
-    expect(url).toContain("expression=%28b2-b1%29");
-  });
-
-  it("passes an abort signal to the point query so stale clicks can be cancelled", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    const client = new ApiClient({ mockMode: false });
-    const controller = new AbortController();
-
-    await client.queryPoint("a", 1, 2, undefined, controller.signal);
-
-    expect(fetchMock.mock.calls[0][1]).toMatchObject({ signal: controller.signal });
   });
 });
 
@@ -160,7 +144,7 @@ describe("ApiClient offline handling", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(abortErr));
     const client = new ApiClient({ mockMode: false });
 
-    const error = await client.queryPoint("a", 1, 2).catch((e) => e);
+    const error = await client.getLayerDetail("a").catch((e) => e);
     expect(error).toBe(abortErr);
     expect(isOfflineError(error)).toBe(false);
   });
@@ -191,19 +175,6 @@ describe("ApiClient failures", () => {
         }),
     );
   }
-
-  it("keeps a cancelled request apart from a lost connection", async () => {
-    vi.stubGlobal("fetch", hangingFetch());
-    const client = new ApiClient({ mockMode: false });
-    const controller = new AbortController();
-
-    const pending = client.queryPoint("a", 1, 2, undefined, controller.signal).catch((e) => e);
-    controller.abort();
-    const error = await pending;
-
-    expect(isAbortError(error)).toBe(true);
-    expect(isOfflineError(error)).toBe(false);
-  });
 
   it("gives up on a request the server never answers, so polling does not freeze", async () => {
     vi.useFakeTimers();
@@ -285,13 +256,6 @@ describe("ApiClient mock mode", () => {
 
     await client.deleteLayer(layers[0].id);
     await expect(client.getLayerDetail(layers[0].id)).rejects.toMatchObject({ status: 404 });
-  });
-
-  it("returns category labels for categorical point queries", async () => {
-    const client = new ApiClient({ mockMode: true });
-    const result = await client.queryPoint("mock-landcover-classes", 30.32, 59.94);
-    const labels = ["Лесной покров", "Сельхозугодья", "Водные объекты", "Застройка"];
-    expect(labels).toContain(result.category_label);
   });
 
   it("refuses to delete preloaded layers", async () => {

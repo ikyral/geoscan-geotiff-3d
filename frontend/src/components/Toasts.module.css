@@ -1,4 +1,4 @@
-/* Bottom-center above the Cesium credits, clear of the point HUD (bottom left) and tile warnings (bottom right). */
+/* Bottom-center above the Cesium credits and clear of tile warnings (bottom right). */
 .stack {
   position: absolute;
   top: auto;

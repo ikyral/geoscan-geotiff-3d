@@ -9,7 +9,7 @@ import {
   sampleRgbStops,
   writeRgbStops,
 } from "../utils/colormap";
-import { formatBytes, formatCoordinates, formatPercent, pluralTiles } from "../utils/format";
+import { formatBytes, formatPercent, pluralTiles } from "../utils/format";
 import { buildQuickPresets, detectBandRoles, validateExpression } from "../utils/spectral";
 
 const micasenseFile = MOCK_LAYERS.find((l) => l.name === "Micasence_REDEDGE.tif")!;
@@ -168,11 +168,6 @@ describe("format utils", () => {
       "тайлов",
       "тайла",
     ]);
-  });
-
-  it("writes coordinates with hemisphere letters and a decimal comma", () => {
-    expect(formatCoordinates(44.7701234, 17.1801234)).toBe("44,77012° с. ш., 17,18012° в. д.");
-    expect(formatCoordinates(-33.9, -70.65)).toBe("33,90000° ю. ш., 70,65000° з. д.");
   });
 
   it("shows tiny files in bytes instead of 0,0 КБ", () => {

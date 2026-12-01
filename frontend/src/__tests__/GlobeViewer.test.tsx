@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, apiClient } from "../api/client";
+import { apiClient } from "../api/client";
 import { MOCK_LAYERS } from "../api/mockData";
 import { GlobeViewer, type GlobeLayerState } from "../components/GlobeViewer";
-import type { LayerDetail, PointQueryResponse } from "../types/api";
+import type { LayerDetail } from "../types/api";
 
 /** A tiny stand-in for Cesium: enough state to check what the component asks of the engine. */
 const cesium = vi.hoisted(() => {
@@ -80,9 +80,6 @@ const cesium = vi.hoisted(() => {
   const state = {
     viewers: [] as Viewer[],
     handlers: [] as ScreenSpaceEventHandler[],
-    /** Where the next pick lands, in degrees; `null` misses the globe. */
-    pick: { lon: 0, lat: 0 } as { lon: number; lat: number } | null,
-    lastPickPosition: null as unknown,
   };
 
   class Viewer {
@@ -100,22 +97,13 @@ const cesium = vi.hoisted(() => {
       },
       postRender: new FakeEvent(),
       requestRender: () => undefined,
+      // Cesium defaults: 1 m minimum zoom distance, collision detection on.
+      screenSpaceCameraController: { minimumZoomDistance: 1, enableCollisionDetection: true },
     };
     camera = {
       flyTo: vi.fn(),
       moveEnd: new FakeEvent(),
       computeViewRectangle: () => undefined,
-      // No terrain surface in the fake: the click falls back to the ellipsoid pick below.
-      getPickRay: () => undefined,
-      pickEllipsoid: (position: { x: number; y: number }) => {
-        state.lastPickPosition = position;
-        return state.pick
-          ? {
-              longitude: (state.pick.lon * Math.PI) / 180,
-              latitude: (state.pick.lat * Math.PI) / 180,
-            }
-          : undefined;
-      },
     };
     constructor() {
       Object.defineProperty(this.scene.canvas, "clientWidth", { value: 800 });
@@ -152,14 +140,20 @@ const cesium = vi.hoisted(() => {
       OpenStreetMapImageryProvider: Provider,
       NeverTileDiscardPolicy: class {},
       ScreenSpaceEventHandler,
-      ScreenSpaceEventType: { LEFT_CLICK: "LEFT_CLICK" },
+      ScreenSpaceEventType: {
+        LEFT_CLICK: "LEFT_CLICK",
+        LEFT_DOWN: "LEFT_DOWN",
+        RIGHT_DOWN: "RIGHT_DOWN",
+        MIDDLE_DOWN: "MIDDLE_DOWN",
+        WHEEL: "WHEEL",
+        PINCH_START: "PINCH_START",
+      },
       Cartesian2: class {
         constructor(
           public x: number,
           public y: number,
         ) {}
       },
-      Cartographic: { fromCartesian: (c: unknown) => c },
       Color: { fromCssColorString: (css: string) => css },
       Math: { toDegrees: (radians: number) => (radians * 180) / Math.PI },
       Rectangle: {
@@ -190,11 +184,6 @@ vi.mock("cesium", async (importOriginal) => {
     ...actual,
     ...cesium.module,
     Viewer,
-    Cartographic: {
-      fromDegrees: actual.Cartographic.fromDegrees,
-      fromRadians: actual.Cartographic.fromRadians,
-      ...cesium.module.Cartographic,
-    },
     // Keep the real static helpers (center, contains...) next to the fake fromDegrees.
     Rectangle: {
       center: actual.Rectangle.center,
@@ -252,21 +241,9 @@ function renderGlobe(layers: GlobeLayerState[], mockMode = false) {
   };
 }
 
-function pointAnswer(layerId: string): PointQueryResponse {
-  return {
-    layer_id: layerId,
-    lon: 0,
-    lat: 0,
-    band_values: { b1: 12.5 },
-    expression_value: null,
-    category_label: null,
-  };
-}
-
 beforeEach(() => {
   cesium.viewers.length = 0;
   cesium.handlers.length = 0;
-  cesium.pick = { lon: 17.17, lat: 44.7857 };
 });
 
 afterEach(() => {
@@ -339,115 +316,36 @@ describe("GlobeViewer layer stack", () => {
   });
 });
 
+describe("GlobeViewer camera limits", () => {
+  it("keeps the camera at least 5 m above the surface with collision detection on", () => {
+    renderGlobe([layerState(rgb)]);
+    const controller = viewer().scene.screenSpaceCameraController;
+    expect(controller.minimumZoomDistance).toBe(5);
+    expect(controller.enableCollisionDetection).toBe(true);
+  });
+});
+
 describe("GlobeViewer cleanup", () => {
-  it("destroys the viewer and the click handler and cancels a running point query", async () => {
-    let signal: AbortSignal | undefined;
-    vi.spyOn(apiClient, "queryPoint").mockImplementation((_id, _lon, _lat, _expr, s) => {
-      signal = s;
-      return new Promise(() => undefined);
-    });
+  it("destroys the viewer and the input handler", () => {
     const { unmount } = renderGlobe([layerState(rgb)]);
     const instance = viewer();
     const progress = instance.scene.globe.tileLoadProgressEvent;
-
-    act(() => cesium.handlers[0].actions.get("LEFT_CLICK")!({ position: { x: 1, y: 1 } }));
-    expect(signal?.aborted).toBe(false);
 
     unmount();
     expect(instance.isDestroyed()).toBe(true);
     expect(cesium.handlers[0].destroyed).toBe(true);
     expect(progress.listeners).toHaveLength(0);
-    expect(signal?.aborted).toBe(true);
   });
 });
 
 describe("GlobeViewer point value", () => {
-  it("finds a layer across the antimeridian and shows its value", async () => {
-    const chukotka = {
-      ...rgb,
-      id: "chukotka",
-      bounds_wgs84: [170, 60, -170, 70] as [number, number, number, number],
-    };
-    const query = vi.spyOn(apiClient, "queryPoint").mockResolvedValue(pointAnswer("chukotka"));
-    cesium.pick = { lon: -175, lat: 65 };
-    renderGlobe([layerState(chukotka)]);
-
-    act(() => cesium.handlers[0].actions.get("LEFT_CLICK")!({ position: { x: 1, y: 1 } }));
-
-    const [id, lon, lat] = query.mock.calls[0];
-    expect(id).toBe("chukotka");
-    expect(lon).toBeCloseTo(-175);
-    expect(lat).toBeCloseTo(65);
-    expect(await screen.findByText("12,5")).toBeInTheDocument();
-  });
-
-  it("answers Enter on the globe with the value under the screen center and closes on Esc", async () => {
-    vi.spyOn(apiClient, "queryPoint").mockResolvedValue(pointAnswer(rgb.id));
-    cesium.pick = { lon: 17.17, lat: 44.7857 };
-    renderGlobe([layerState(rgb)]);
-    const globe = screen.getByRole("application", { name: /3D-глобус/ });
-
-    globe.focus();
-    fireEvent.keyDown(globe, { key: "Enter" });
-
-    expect(cesium.lastPickPosition).toMatchObject({ x: 400, y: 300 });
-    const hud = await screen.findByRole("complementary", { name: "Значение в точке" });
-    expect(hud).toHaveTextContent("Канал 1");
-
-    fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
-    expect(
-      screen.queryByRole("complementary", { name: "Значение в точке" }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("shows a Russian message for a failed query, not the raw server text", async () => {
-    vi.spyOn(apiClient, "queryPoint").mockRejectedValue(new ApiError(500, "Internal Server Error"));
+  it("has no click query: no click handler, no value panel, no client method", () => {
     renderGlobe([layerState(rgb)]);
 
-    act(() => cesium.handlers[0].actions.get("LEFT_CLICK")!({ position: { x: 1, y: 1 } }));
-
-    expect(
-      await screen.findByText(/Сервер временно недоступен \(ошибка 500\)/),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("Internal Server Error")).not.toBeInTheDocument();
-  });
-
-  it("does not close the HUD when Esc is pressed inside a text field", async () => {
-    vi.spyOn(apiClient, "queryPoint").mockResolvedValue(pointAnswer(rgb.id));
-    render(
-      <>
-        <input aria-label="Поиск" />
-        <GlobeViewer layers={[layerState(rgb)]} flyTarget={null} mockMode={false} colormaps={{}} />
-      </>,
-    );
-    act(() => cesium.handlers[0].actions.get("LEFT_CLICK")!({ position: { x: 1, y: 1 } }));
-    await screen.findByText("12,5");
-
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Поиск" }), { key: "Escape" });
-    expect(screen.getByRole("complementary", { name: "Значение в точке" })).toBeInTheDocument();
-
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(
-      screen.queryByRole("complementary", { name: "Значение в точке" }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("closes the HUD when the layer is hidden or the API mode switches", async () => {
-    vi.spyOn(apiClient, "queryPoint").mockResolvedValue(pointAnswer(rgb.id));
-    const { update } = renderGlobe([layerState(rgb)]);
-    const click = () =>
-      act(() => cesium.handlers[0].actions.get("LEFT_CLICK")!({ position: { x: 1, y: 1 } }));
-
-    click();
-    await screen.findByText("12,5");
-    update([layerState(rgb, { visible: false })]);
-    expect(screen.queryByText("12,5")).not.toBeInTheDocument();
-
-    update([layerState(rgb)]);
-    click();
-    await screen.findByText("12,5");
-    update([layerState(rgb)], true);
-    expect(screen.queryByText("12,5")).not.toBeInTheDocument();
+    expect(cesium.handlers.length).toBeGreaterThan(0);
+    expect(cesium.handlers.every((h) => !h.actions.has("LEFT_CLICK"))).toBe(true);
+    expect(screen.queryByRole("complementary", { name: "Значение в точке" })).toBeNull();
+    expect((apiClient as unknown as Record<string, unknown>).queryPoint).toBeUndefined();
   });
 });
 
@@ -489,6 +387,19 @@ describe("GlobeViewer 3D terrain warning", () => {
     fail();
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(screen.queryByText(/сервер не отдал/)).not.toBeInTheDocument();
+  });
+});
+
+describe("GlobeViewer terrain without vertical exaggeration", () => {
+  it("leaves scene.verticalExaggeration untouched and renders no height scale slider", () => {
+    const props = { flyTarget: null, mockMode: false, colormaps: {} };
+    render(<GlobeViewer layers={[]} {...props} terrainLayerId={dem.id} terrainLayer={dem} />);
+
+    expect(
+      (viewer().scene as unknown as { verticalExaggeration?: number }).verticalExaggeration,
+    ).toBeUndefined();
+    expect(screen.queryByRole("slider", { name: /Масштаб высот 3D/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "3D-ракурс" })).toBeInTheDocument();
   });
 });
 

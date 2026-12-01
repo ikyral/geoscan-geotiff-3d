@@ -1,6 +1,7 @@
 .shell {
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr) 340px;
+  grid-template-rows: auto minmax(0, 1fr);
   width: 100vw;
   height: 100vh;
   height: 100dvh;
@@ -16,47 +17,35 @@
 }
 
 .brand {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
   padding: var(--sp-3) var(--sp-4);
   border-bottom: 1px solid var(--rule);
+  background: var(--sheet);
 }
 
-.logo {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-width: 0;
-}
-
-/* The PNG has its own white background: on a plate it reads as a tile in both themes. */
-.logoPlate {
-  display: inline-flex;
+/* geoscan.png is 550x412 with transparent margins; the wordmark, anti-aliased edges included,
+   is the box x 98..448, y 176..230. Only that box is shown, 30 px tall. geoscan-white.png
+   (dark theme) is the same file with the dark letters turned white. */
+.logoCrop {
+  --logo-scale: calc(30 / 54);
+  position: relative;
   flex-shrink: 0;
-  padding: 2px;
-  border: 1px solid var(--logo-plate-border);
-  border-radius: var(--radius-control);
-  background: var(--logo-plate);
+  overflow: hidden;
+  width: calc(350px * var(--logo-scale));
+  height: 30px;
 }
 
-.logoPlate img {
-  display: block;
-  width: 28px;
-  height: 28px;
-}
-
-.wordmark {
-  font-size: var(--step-1);
-  font-weight: 650;
-}
-
-/* The label names the theme this switch turns on: the pressed state has to be visible, too. */
-.themeToggle[aria-pressed="true"],
-.themeToggle[aria-pressed="true"]:hover:not(:disabled) {
-  border-color: var(--accent-ink);
-  background: var(--accent-soft);
+.logoCrop img {
+  position: absolute;
+  left: calc(-98px * var(--logo-scale));
+  top: calc(-176px * var(--logo-scale));
+  width: calc(550px * var(--logo-scale));
+  height: calc(412px * var(--logo-scale));
+  max-width: none;
 }
 
 .sidebarScroll {
@@ -261,7 +250,11 @@
 @media (max-width: 720px) {
   .shell {
     grid-template-columns: 1fr;
-    grid-template-rows: 55vh 45vh;
+    grid-template-rows: auto 55fr 45fr;
+  }
+
+  .brand {
+    order: -2;
   }
 
   .viewport {
