@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
@@ -53,18 +53,41 @@ describe("theme", () => {
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBeNull();
   });
 
-  it("switches between dark and light from the sidebar", async () => {
+  it("switches between dark and light from the header icon button", async () => {
     apiClient.setMockMode(true);
-    applyTheme("dark");
+    applyTheme("light");
     render(<App />);
     await screen.findByText("Демо-данные, готово слоёв: 11");
 
-    const toggle = screen.getByRole("button", { name: "Тёмная тема" });
-    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Тёмная тема" }));
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    fireEvent.click(screen.getByRole("button", { name: "Светлая тема" }));
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(screen.getByRole("button", { name: "Тёмная тема" })).toBeInTheDocument();
+  });
+
+  it("keeps the header strip outside the layer catalog and the title equal to the label", async () => {
+    apiClient.setMockMode(true);
+    applyTheme("light");
+    render(<App />);
+    await screen.findByText("Демо-данные, готово слоёв: 11");
+
+    // The inspector has its own <header>, so pick the banner that holds the logo.
+    const header = screen
+      .getAllByRole("banner")
+      .find((el) => within(el).queryByRole("img", { name: "Geoscan" }));
+    if (!header) throw new Error("header strip not found");
+    expect(screen.getByRole("complementary", { name: "Каталог слоёв" }).contains(header)).toBe(
+      false,
+    );
+    const toggle = within(header).getByRole("button", { name: "Тёмная тема" });
+    expect(toggle).toHaveAttribute("title", toggle.getAttribute("aria-label"));
+    expect(toggle).not.toHaveAttribute("aria-pressed");
 
     fireEvent.click(toggle);
-    expect(document.documentElement.dataset.theme).toBe("light");
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    const dark = within(header).getByRole("button", { name: "Светлая тема" });
+    expect(dark).toHaveAttribute("title", "Светлая тема");
   });
 
   it("shows only the Geoscan logo image in the header, next to the theme button", async () => {

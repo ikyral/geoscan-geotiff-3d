@@ -189,28 +189,59 @@ export function App() {
     [mockMode, handleUploaded],
   );
 
+  const themeLabel = theme === "dark" ? "Светлая тема" : "Тёмная тема";
+
   return (
     <div className={styles.shell}>
+      <header className={styles.brand}>
+        <span className={styles.logoCrop}>
+          {/* Dark letters vanish on the dark sheet: the same file with white letters, orange A kept. */}
+          <img
+            src={theme === "dark" ? "/brand/geoscan-white.png" : "/brand/geoscan.png"}
+            alt="Geoscan"
+            width={306}
+            height={229}
+          />
+        </span>
+        <button
+          type="button"
+          className={ui.iconBtn}
+          title={themeLabel}
+          aria-label={themeLabel}
+          onClick={toggleTheme}
+        >
+          {theme === "dark" ? (
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+            </svg>
+          ) : (
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+            </svg>
+          )}
+        </button>
+      </header>
       <aside className={styles.sidebar} aria-label="Каталог слоёв">
-        <header className={styles.brand}>
-          <span className={styles.logoCrop}>
-            {/* Dark letters vanish on the dark sheet: the same file with white letters, orange A kept. */}
-            <img
-              src={theme === "dark" ? "/brand/geoscan-white.png" : "/brand/geoscan.png"}
-              alt="Geoscan"
-              width={306}
-              height={229}
-            />
-          </span>
-          <button
-            type="button"
-            className={`${ui.btn} ${styles.themeToggle}`}
-            aria-pressed={theme === "dark"}
-            onClick={toggleTheme}
-          >
-            Тёмная тема
-          </button>
-        </header>
         {/* Above the scroll area, so the error stays in sight when the list is scrolled. */}
         {ws.error && (
           <div className={styles.errorBanner} role="alert">
