@@ -654,7 +654,8 @@ describe("blendLocalDemOntoBase & hybrid DemTerrainProvider", () => {
         heights: new Float32Array(s * s).fill(1000),
         hasData: true,
       }),
-      samplePoint: async () => 1000,
+      // No world samples: no vertical datum alignment, this test is about something else.
+      samplePoint: async () => null,
       clear: () => undefined,
     };
 
@@ -751,6 +752,78 @@ describe("blendLocalDemOntoBase & hybrid DemTerrainProvider", () => {
     ).toBeCloseTo(400, 2);
   });
 
+  it("shifts a DEM in a different vertical datum onto the world relief instead of a pit", async () => {
+    const dem = getDemLayer();
+    const lowDem: LayerDetail = {
+      ...dem,
+      bands_stats: [{ ...dem.bands_stats[0], min: 30, max: 60, mean: 40 }],
+    };
+    const size = 17;
+    const world: GlobalTerrainSource = {
+      maxGeoLevel: 14,
+      sampleRect: async (_rect, _lvl, s) => ({
+        heights: new Float32Array(s * s).fill(75),
+        hasData: true,
+      }),
+      samplePoint: async () => 75,
+      clear: () => undefined,
+    };
+    vi.spyOn(Resource, "fetchArrayBuffer").mockResolvedValueOnce(
+      new Float32Array(size * size).fill(42).buffer,
+    );
+    const provider = new DemTerrainProvider({
+      layer: lowDem,
+      urlTemplate: "http://example.test/terrain/{z}/{x}/{y}.f32",
+      globalSource: world,
+      size,
+    });
+    const [west, south, east, north] = lowDem.bounds_wgs84!;
+    const level = Math.max(provider.minFetchLevel, 12);
+    const tile = provider.tilingScheme.positionToTileXY(
+      Cartographic.fromDegrees((west + east) / 2, (south + north) / 2),
+      level,
+    )!;
+    const rect = provider.tilingScheme.tileXYToRectangle(tile.x, tile.y, level);
+    const data = (await provider.requestTileGeometry(
+      tile.x,
+      tile.y,
+      level,
+    )) as HeightmapTerrainData;
+    const h = data.interpolateHeight(
+      rect,
+      (rect.west + rect.east) / 2,
+      (rect.north + rect.south) / 2,
+    );
+    // DEM mean 40 m sits on world relief 75 m: +35 m, so the 42 m ground becomes 77 m.
+    expect(h).toBeCloseTo(77, 2);
+  });
+
+  it("without a global base, tiles away from the DEM sit at its floor, not at 0 (no wall)", async () => {
+    const dem = getDemLayer();
+    const highDem: LayerDetail = {
+      ...dem,
+      bands_stats: [{ ...dem.bands_stats[0], min: 3000, max: 3500, mean: 3250 }],
+    };
+    const provider = new DemTerrainProvider({
+      layer: highDem,
+      urlTemplate: "http://example.test/terrain/{z}/{x}/{y}.f32",
+      size: 17,
+    });
+    const [west, , east] = highDem.bounds_wgs84!;
+    const far = provider.tilingScheme.positionToTileXY(
+      Cartographic.fromDegrees(west - 20 * (east - west) - 1, 0),
+      12,
+    )!;
+    const data = (await provider.requestTileGeometry(far.x, far.y, 12)) as HeightmapTerrainData;
+    const rect = provider.tilingScheme.tileXYToRectangle(far.x, far.y, 12);
+    const h = data.interpolateHeight(
+      rect,
+      (rect.west + rect.east) / 2,
+      (rect.north + rect.south) / 2,
+    );
+    expect(h).toBeCloseTo(3000, 2);
+  });
+
   it("one failed global sample after going online does not shift the DEM of later tiles", async () => {
     const dem = getDemLayer();
     const highDem: LayerDetail = {
@@ -767,7 +840,8 @@ describe("blendLocalDemOntoBase & hybrid DemTerrainProvider", () => {
         heights: new Float32Array(s * s).fill(2900),
         hasData: answers.shift() ?? true,
       }),
-      samplePoint: async () => 2900,
+      // No world samples: no vertical datum alignment, this test is about something else.
+      samplePoint: async () => null,
       clear: () => undefined,
     };
     const withHole = () => {
@@ -823,7 +897,8 @@ describe("blendLocalDemOntoBase & hybrid DemTerrainProvider", () => {
     const globalSource: GlobalTerrainSource = {
       maxGeoLevel: 14,
       sampleRect: sampleRectSpy,
-      samplePoint: async () => 100,
+      // No world samples: no vertical datum alignment, this test is about something else.
+      samplePoint: async () => null,
       clear: () => undefined,
     };
 
@@ -1331,7 +1406,8 @@ describe("3D terrain optimization & background preloading", () => {
     const globalSource: GlobalTerrainSource = {
       maxGeoLevel: 12,
       sampleRect: sampleRectSpy,
-      samplePoint: async () => 100,
+      // No world samples: no vertical datum alignment, this test is about something else.
+      samplePoint: async () => null,
       clear: () => undefined,
     };
 

@@ -886,7 +886,9 @@ export const GlobeViewer = memo(function GlobeViewer({
                 size: DEFAULT_TERRAIN_TILE_SIZE,
                 resampling: "bilinear",
                 nodata: terrainNodata,
-                fill: fillValue,
+                // Without the global base the server fills holes and edges with DEM heights
+                // itself; an explicit 0 here made vertical walls down to sea level.
+                fill: globalTerrain ? LOCAL_DEM_NODATA_SENTINEL : undefined,
               },
               apiBaseUrl,
             )

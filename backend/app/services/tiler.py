@@ -38,6 +38,7 @@ from rasterio.errors import (
     RasterioIOError,
     WarpOperationError,
 )
+from rasterio.fill import fillnodata
 from rasterio.io import DatasetReader
 from rasterio.transform import Affine, from_bounds
 from rasterio.vrt import WarpedVRT
@@ -619,6 +620,55 @@ def _geographic_tile_bounds(z: int, x: int, y: int) -> tuple[float, float, float
     return (west, south, east, north)
 
 
+def _dem_floor(detail: LayerDetail) -> float:
+    """Lowest valid DEM height: the fallback that keeps edges and holes from dropping to 0."""
+    stats = detail.bands_stats[0] if detail.bands_stats else None
+    if stats is not None and stats.valid_percent > 0 and math.isfinite(stats.min):
+        return float(stats.min)
+    return 0.0
+
+
+TERRAIN_FEATHER_M = 40.0
+
+
+def _fill_terrain_gaps(
+    raw: np.ndarray, valid: np.ndarray, floor: float, pixel_m: float
+) -> np.ndarray:
+    """Heights without nodata and without walls.
+
+    Every vertex without data (a hole, the nodata collar of a rotated or ragged DEM, or a point
+    outside it) takes the nearest valid height and slopes down to the DEM floor over
+    ``TERRAIN_FEATHER_M``, so the relief meets the flat floor tiles around it without a step.
+    """
+    size = raw.shape[0]
+    base = np.where(valid, raw, np.float32(floor)).astype("float32")
+    if not valid.any():
+        return np.full(raw.shape, np.float32(floor), dtype="<f4")
+    nearest = fillnodata(base.copy(), mask=valid.astype("uint8"), max_search_distance=2 * size)
+    steps = max(2, int(round(TERRAIN_FEATHER_M / max(pixel_m, 1e-6))))
+    dist = np.full(raw.shape, np.inf, dtype="float32")
+    dist[valid] = 0.0
+    reached = valid.copy()
+    front = valid.copy()
+    for k in range(1, steps + 1):
+        grown = front.copy()
+        grown[1:, :] |= front[:-1, :]
+        grown[:-1, :] |= front[1:, :]
+        grown[:, 1:] |= front[:, :-1]
+        grown[:, :-1] |= front[:, 1:]
+        new = grown & ~reached
+        if not new.any():
+            break
+        dist[new] = k
+        reached |= new
+        front = new
+    weight = np.clip(1.0 - dist / steps, 0.0, 1.0)
+    weight[~np.isfinite(dist)] = 0.0
+    heights = np.where(valid, raw, floor + (nearest - floor) * weight)
+    heights[~np.isfinite(heights)] = np.float32(floor)
+    return heights.astype("<f4")
+
+
 @lru_cache(maxsize=32)
 def _flat_terrain_bytes(size: int, fill: float) -> bytes:
     """Generate and cache a flat (size, size) little-endian float32 heightmap."""
@@ -819,6 +869,8 @@ class _PreparedTerrainRequest:
     resampling: ResamplingMethod
     nodata: float | None
     fill: float
+    floor: float
+    explicit_fill: bool
     oob_flat: bool
     cache_key: tuple[Any, ...]
 
@@ -2459,7 +2511,7 @@ class TileService:
         size: int = DEFAULT_TERRAIN_SIZE,
         resampling: ResamplingMethod = "bilinear",
         nodata: float | None = None,
-        fill: float = 0.0,
+        fill: float | None = None,
     ) -> _PreparedTerrainRequest:
         """Validate terrain tile parameters and check OOB fast-path without touching disk."""
         detail = record.detail
@@ -2476,8 +2528,14 @@ class TileService:
             )
         if resampling not in ("nearest", "bilinear", "cubic"):
             raise ValueError(f"Unsupported resampling method '{resampling}'.")
-        if not math.isfinite(fill) or abs(fill) > float(np.finfo(np.float32).max):
+        if fill is not None and (
+            not math.isfinite(fill) or abs(fill) > float(np.finfo(np.float32).max)
+        ):
             raise ValueError("Terrain fill value must be a finite float32.")
+        # Without an explicit fill the DEM floor is used outside the DEM, so its edge has no wall.
+        floor = _dem_floor(detail)
+        explicit_fill = fill is not None
+        fill = floor if fill is None else fill
         if nodata is not None and not math.isfinite(nodata):
             raise ValueError("Terrain nodata value must be finite.")
 
@@ -2524,6 +2582,8 @@ class TileService:
             resampling=resampling,
             nodata=nodata,
             fill=fill,
+            floor=floor,
+            explicit_fill=explicit_fill,
             oob_flat=oob_flat,
             cache_key=cache_key,
         )
@@ -2551,7 +2611,7 @@ class TileService:
         size: int = DEFAULT_TERRAIN_SIZE,
         resampling: ResamplingMethod = "bilinear",
         nodata: float | None = None,
-        fill: float = 0.0,
+        fill: float | None = None,
     ) -> tuple[bytes, bool] | None:
         """Fast O(1) validation + terrain heightmap cache lookup without touching disk."""
         prep = self.prepare_terrain_request(
@@ -2972,8 +3032,17 @@ class TileService:
                         has_data = False
 
             if has_data:
-                heights = np.full((prep.size, prep.size), prep.fill, dtype="<f4")
-                heights[valid] = raw[valid]
+                if prep.explicit_fill:
+                    # The global relief mode marks gaps itself and blends them in the browser.
+                    heights = np.full((prep.size, prep.size), prep.fill, dtype="<f4")
+                    heights[valid] = raw[valid]
+                else:
+                    pixel_m = (
+                        prep.dx
+                        * 111_320.0
+                        * math.cos(math.radians(0.5 * (prep.south + prep.north)))
+                    )
+                    heights = _fill_terrain_gaps(raw, valid, prep.floor, pixel_m)
                 payload = heights.tobytes()
             else:
                 payload = _flat_terrain_bytes(prep.size, prep.fill)
@@ -3004,7 +3073,7 @@ class TileService:
         size: int = DEFAULT_TERRAIN_SIZE,
         resampling: ResamplingMethod = "bilinear",
         nodata: float | None = None,
-        fill: float = 0.0,
+        fill: float | None = None,
     ) -> tuple[bytes, bool]:
         """Render a vertex-aligned GeographicTilingScheme float32 heightmap tile."""
         prep = self.prepare_terrain_request(
